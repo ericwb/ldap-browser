@@ -251,9 +251,11 @@ because Chrome limits messages from a native host to 1 MB.
 
 ## License
 
-LDAP Browser is free software, licensed under the
-[GNU General Public License v3.0 only](LICENSE) (`GPL-3.0-only`).
+LDAP Browser for Chrome is licensed under the
+[Apache License 2.0](LICENSE) (`Apache-2.0`).
 
 The helper's dependencies are [ldap3](https://github.com/cannatag/ldap3) (LGPL-3.0),
 [pyasn1](https://github.com/pyasn1/pyasn1) (BSD-2-Clause) and
 [pycryptodome](https://github.com/Legrandin/pycryptodome) (BSD-2-Clause, Unlicense and MIT).
+They are not bundled in this repository or its releases; the installer fetches
+them from PyPI into the helper's virtualenv.
