@@ -1,13 +1,9 @@
-# LDAP Browser for Chrome
+# LDAP Browser
 
-A Chrome extension for browsing Active Directory and other LDAP directories
-(OpenLDAP, 389 DS, FreeIPA, and so on) in a browser tab. It also works in other
-Chromium-based browsers: Chromium, Microsoft Edge, Brave and Vivaldi.
-
-This is the Chrome counterpart of
-[LDAP Browser for Firefox](https://github.com/ericwb/ldap-browser-firefox). The
-UI and the native helper are the same; the browser glue differs (see
-[Differences from the Firefox add-on](#differences-from-the-firefox-add-on)).
+A browser extension for browsing Active Directory and other LDAP directories
+(OpenLDAP, 389 DS, FreeIPA, and so on) in a browser tab. It works in
+**Firefox** and in **Chrome** and other Chromium-based browsers (Chromium,
+Microsoft Edge, Brave, Vivaldi).
 
 - **Tree view** of the directory. Children load as you expand, and large
   containers page in 500 at a time ("Load more…").
@@ -21,17 +17,23 @@ UI and the native helper are the same; the browser glue differs (see
   presets for common AD queries (disabled or locked accounts, SPNs, delegation,
   nested group membership, …) and exports to CSV or LDIF.
 - **Server tab** shows the Root DSE (vendor, functional levels, SASL
-  mechanisms, naming contexts). The **Schema tab** lets you browse object
-  classes and attribute types.
+  mechanisms, naming contexts) and the server's TLS certificate. The **Schema
+  tab** lets you browse object classes and attribute types.
+- **Untrusted certificates** are shown to you, like a browser does, and you can
+  choose to trust them (see [Certificates](#certificates)).
 - Connections can be **saved** in the extension's storage. Passwords are never
   stored.
 - The extension is **read-only** and never modifies the directory.
 
+This repository was formed from `ldap-browser-firefox` and `ldap-browser-chrome`,
+whose histories it contains.
+
 ## How it works
 
-Chrome extensions can't open raw TCP connections, so they can't speak LDAP on
-ports 389/636 themselves. The extension uses
-[native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
+Browser extensions can't open raw TCP connections, so they can't speak LDAP on
+ports 389/636 themselves. The extension uses native messaging
+([Firefox](https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/Native_messaging),
+[Chrome](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging))
 to talk to a small local Python helper (`host/ldap_browser_host.py`, built on
 [ldap3](https://github.com/cannatag/ldap3)), which makes the LDAP connection:
 
@@ -40,38 +42,87 @@ browser.html ──JSON over stdio──▶ ldap_browser_host.py ──LDAP/LDAP
 ```
 
 Each LDAP Browser tab starts its own helper process, so each tab has its own
-connection. The helper's manifest lists the extension IDs allowed to start it
-(`allowed_origins`), and Chrome refuses every other extension.
+connection. The helper is registered only for LDAP Browser's own extension
+IDs, and the browser refuses to start it for any other extension.
 
 ## Install
 
-Requires Chrome 120+ (or a Chromium-based browser of the same vintage) and a
-supported Python release: 3.11 or newer. 3.10 and older are
+You need the **extension** for your browser and the **helper**, which needs
+Python 3.11 or newer (3.10 and older are
 [end-of-life](https://devguide.python.org/versions/), and the installer won't
-use them.
+use them). On macOS, the `python3` that comes with the system is too old:
+install a current one with `brew install python` or from python.org.
 
-1. Install the helper. This creates `host/.venv`, installs ldap3 into it, and
-   registers the helper with every Chromium-based browser it finds (Chrome,
-   Chrome Beta/Canary, Chromium, Edge, Brave, Vivaldi). No admin rights are
-   needed.
+### From a release
+
+Download from the [latest release](https://github.com/ericwb/ldap-browser/releases/latest):
+
+| Your system | Download |
+|---|---|
+| Firefox | `ldap-browser-firefox-<ver>-signed.xpi` (or `ldap-browser-firefox-<ver>.xpi`, see below) |
+| Chrome, Edge, Brave, … | `ldap-browser-chrome-<ver>.zip` |
+| Helper on macOS / Linux | `ldap-browser-helper-<ver>.tar.gz` |
+| Helper on Windows | `ldap-browser-helper-<ver>.zip` |
+
+You don't need `ldap-browser-chrome-<ver>-webstore.zip` (it's for uploading
+to the Chrome Web Store) or the `.sha256` files (checksums).
+
+1. **Install the helper.** Unpack it somewhere permanent, because the browser
+   runs it from there, and run the installer in that folder. It creates a
+   private Python environment, installs ldap3 into it, and registers the helper
+   with Firefox, Chrome and any other Chromium-based browser it finds. No admin
+   rights are needed.
 
    ```sh
-   ./install.sh                 # macOS / Linux
+   # macOS / Linux
+   mkdir -p ~/Applications/ldap-browser && cd ~/Applications/ldap-browser
+   tar -xzf ~/Downloads/ldap-browser-helper-<ver>.tar.gz
+   ./ldap-browser-helper-<ver>/install.sh
    ```
    ```powershell
-   powershell -ExecutionPolicy Bypass -File install.ps1   # Windows
+   # Windows: unzip ldap-browser-helper-<ver>.zip, then in that folder:
+   powershell -ExecutionPolicy Bypass -File install.ps1
    ```
 
-2. Load the extension. Open `chrome://extensions` (`edge://extensions`,
-   `brave://extensions`, …), turn on **Developer mode**, click **Load
-   unpacked**, and select the `extension/` folder (or the unzipped
-   `ldap-browser-<version>` folder from a release). Unpacked extensions stay
-   installed across restarts.
+2. **Install the extension.**
+   - **Firefox:** open the `-signed.xpi` file in Firefox (drag it onto a
+     window, or File → Open File) and confirm. Release Firefox only installs
+     signed add-ons permanently; the unsigned `.xpi` can be loaded temporarily
+     from `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…**,
+     or permanently in Firefox Developer Edition/Nightly with
+     `xpinstall.signatures.required=false`.
+   - **Chrome** (or Edge, Brave, …): unzip `ldap-browser-chrome-<ver>.zip`
+     somewhere permanent, open `chrome://extensions`, turn on **Developer
+     mode**, click **Load unpacked**, and select the unzipped
+     `ldap-browser-chrome-<ver>` folder.
 
-The manifest carries a public `key`, so the unpacked extension always gets the
-ID `nafnjcbgakncgbjkadbdonfdpkhcjddf`, which is the ID the installer allows. If
-you install the extension under a different ID (for example from the Chrome Web
-Store, which assigns its own), re-run the installer with that ID:
+Use the extension and helper from the same release. If they don't match, the
+connect page tells you which helper to install.
+
+To uninstall the helper, run `install.sh --uninstall` (or `install.ps1 -Uninstall`).
+
+### From source
+
+```sh
+./install.sh          # the helper (install.ps1 on Windows)
+scripts/build.sh      # assembles build/chrome and build/firefox
+```
+
+Then load `build/chrome` with **Load unpacked**, or `build/firefox/manifest.json`
+from `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…**.
+Re-run `scripts/build.sh` after changing the code, then reload the extension.
+Source builds say version 0.0.0, which marks a development build.
+
+### Extension IDs
+
+The helper only answers these extensions:
+
+- **Firefox:** `ldap-browser@ericwb.github.io`
+- **Chrome:** `nafnjcbgakncgbjkadbdonfdpkhcjddf`, fixed by the public `key` in
+  the Chrome manifest, so unpacked installs always get it.
+
+If you install the Chrome extension under another ID (for example from the
+Chrome Web Store, which assigns its own), re-run the installer with that ID:
 
 ```sh
 ./install.sh --extension-id <id>                                       # macOS / Linux
@@ -81,21 +132,25 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -ExtensionId <id> # Windows
 If the helper is registered for the wrong ID, the connect page says so and
 shows the command to run.
 
-To uninstall the helper, run `./install.sh --uninstall` (or `install.ps1 -Uninstall`).
-
 ## Use
 
 - Click the toolbar button to open a new LDAP Browser tab, or
-- type `ldap`, then Tab or Space, in the address bar, then a server, for
-  example `dc01.corp.example` or
+- type `ldap`, then a space (or Tab in Chrome), in the address bar, then a
+  server, for example `dc01.corp.example` or
   `ldaps://dc01.corp.example:636/DC=corp,DC=example`. The server, port,
   security and base DN are filled in from the URL.
 
-### `ldap://` links
+### Opening servers from links (Firefox)
 
-Chrome extensions can't register URL schemes, so clicking an `ldap://` link in
-a web page won't open LDAP Browser (Chrome hands such links to the operating
-system). Paste the URL after the `ldap` keyword instead.
+The Firefox add-on registers the `ext+ldap` and `ext+ldaps` URL schemes. Typing
+`ext+ldaps://dc01.corp.example:636/DC=corp,DC=example` in the address bar, or
+clicking a link like it, opens LDAP Browser with that server, port and base DN
+filled in. The first time, Firefox asks which application should handle the
+link; choose **LDAP Browser** and tick "Always use".
+
+Plain `ldap://` and `ldaps://` links can't be claimed by an extension in either
+browser, and Chrome extensions can't register URL schemes at all. In Chrome,
+paste the URL after the `ldap` keyword instead.
 
 ### Connecting to Active Directory
 
@@ -138,75 +193,92 @@ exception for the server you've entered, with a **Forget** link.
 Turning verification off entirely still encrypts the connection, but accepts
 any certificate without asking. Only do that on networks you trust.
 
-## Differences from the Firefox add-on
-
-| | Firefox | Chrome |
-|---|---|---|
-| Background | event page (`background.scripts`) | service worker (`background.service_worker`) |
-| API namespace | `browser.*` | `chrome.*` |
-| Icons | SVG | PNG (16/32/48/128) |
-| Extension ID | `browser_specific_settings.gecko.id` | derived from the manifest `key` |
-| Helper manifest | `allowed_extensions: [id]` | `allowed_origins: ["chrome-extension://id/"]` |
-| Helper registration | `~/Library/Application Support/Mozilla/NativeMessagingHosts`, `~/.mozilla/native-messaging-hosts`, `HKCU\Software\Mozilla\…` | one directory (or registry key) per Chromium browser |
-| Disconnect reason | `port.error` | `chrome.runtime.lastError` |
-| URL schemes | `ext+ldap://`, `ext+ldaps://` via `protocol_handlers` | not available to extensions |
-| Distribution | `.xpi`, signed on AMO | unpacked zip, or Chrome Web Store |
-
 ## Development
 
 ```sh
 python3 -m venv .venv-dev && .venv-dev/bin/pip install -r host/requirements.txt pytest playwright flake8
-.venv-dev/bin/playwright install chromium    # only for the UI and end-to-end tests
-.venv-dev/bin/pytest                         # host unit + integration + UI + Chrome E2E tests
-node --test tests/*.test.mjs                 # DN / LDIF / CSV helpers
+.venv-dev/bin/playwright install chromium firefox   # only for the UI and end-to-end tests
+.venv-dev/bin/pytest                                # host unit + integration + UI + Chrome E2E tests
+node --test tests/*.test.mjs                        # DN / LDIF / CSV helpers
+scripts/build.sh && npx web-ext lint --source-dir build/firefox   # lint the Firefox add-on
 ```
 
 The integration tests start a throwaway `slapd` (bundled on macOS at
 `/usr/libexec/slapd`; `apt install slapd` on Linux) seeded with 1,200 entries
 to exercise paging. Apple's slapd can't load PEM certificates, so LDAPS is
-tested through a small Python TLS proxy, and the StartTLS test is skipped
+tested through a small Python TLS proxy, and the StartTLS tests are skipped
 there.
 
 There are two browser test suites:
 
-- `tests/test_ui.py` serves `extension/` over HTTP with a `chrome.*` shim that
-  relays native messages to the real helper, then drives the page with
-  Playwright's Chromium. It covers the UI in detail.
-- `tests/test_chrome_e2e.py` loads the unpacked extension into a real
+- `tests/test_ui.py` serves `extension/` over HTTP with a WebExtension API shim
+  that relays native messages to the real helper, then drives the page in both
+  Playwright Chromium (shim as `chrome`) and Firefox (shim as `browser`). It
+  covers the UI in detail.
+- `tests/test_chrome_e2e.py` builds the Chrome extension, loads it into a real
   Chromium with a throwaway profile, registers the helper in that profile's
   `NativeMessagingHosts`, and connects to slapd through Chrome's own native
   messaging. It checks the manifest, the fixed extension ID, the service
   worker, `chrome.storage`, and the `allowed_origins` check. It runs on macOS
-  and Linux. Set `E2E_HEADED=1` to watch it.
+  and Linux. Set `E2E_HEADED=1` to watch it. (Playwright can't load extensions
+  into Firefox, so the Firefox build is checked with `web-ext lint` instead.)
 
 Set `UI_SHOTS=/some/dir` to save screenshots, and `UI_SCHEME=dark` to test
 dark mode.
+
+### Browser differences
+
+Almost all of the code in `extension/` is shared. It reaches the WebExtension
+API through `extension/api.js` (`browser` in Firefox, `chrome` in Chrome; both
+return promises in Manifest V3). What differs lives in `platforms/<browser>/`
+or is handled in place:
+
+| | Firefox | Chrome |
+|---|---|---|
+| Background | event page (`background.scripts`) | service worker (`background.service_worker`) |
+| Extension ID | `browser_specific_settings.gecko.id` | derived from the manifest `key` |
+| Helper manifest | `allowed_extensions: [id]` | `allowed_origins: ["chrome-extension://id/"]` |
+| Helper registration | `~/Library/Application Support/Mozilla/NativeMessagingHosts`, `~/.mozilla/native-messaging-hosts`, `HKCU\Software\Mozilla\…` | one directory (or registry key) per Chromium browser |
+| Why a native port closed | `port.error` | `runtime.lastError` |
+| URL schemes | `ext+ldap://`, `ext+ldaps://` via `protocol_handlers` | not available to extensions |
+| Distribution | `.xpi`, signed on AMO | unpacked zip, or Chrome Web Store |
 
 ### CI and releases
 
 - **CI** (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests,
   and manual dispatch:
-  - flake8, a manifest check, and the JS unit tests.
-  - pytest on Python 3.11–3.15 on Ubuntu, macOS and Windows. The slapd
-    integration tests run on Ubuntu (including StartTLS) and macOS, and are
-    skipped on Windows.
-  - The Playwright UI tests and the real-Chromium end-to-end tests, with
-    screenshots kept as an artifact.
-  - The installers on all three OSes.
+  - flake8, the JS unit tests, both manifests, and `web-ext lint` on the
+    Firefox build.
+  - pytest on Python 3.11–3.15 on Ubuntu, macOS and Windows, plus one run with
+    the oldest supported dependency versions. The slapd integration tests run
+    on Ubuntu (including StartTLS) and macOS, and are skipped on Windows.
+  - The Playwright UI tests in Chromium and Firefox and the real-Chromium
+    end-to-end tests, with screenshots kept as an artifact.
+  - The installers on all three OSes (on Windows, under Windows PowerShell 5.1).
 - **Releases** (`.github/workflows/release.yml`): publish a GitHub release with
-  a tag such as `v1.2.0`. The workflow stamps that version into the extension,
-  runs the tests, builds the extension zips and the helper bundles
-  (`.tar.gz`/`.zip`) with `scripts/package.sh`, writes SHA-256 files, attests
-  build provenance, and uploads everything to the release. Run it by hand with
-  a tag to rebuild that release, or with no tag for a dry run.
+  a tag such as `v1.2.0`. The workflow stamps that version into both
+  extensions and the helper, runs the tests, builds everything with
+  `scripts/package.sh`, writes SHA-256 files, attests build provenance, and
+  uploads it all to the release. Run it by hand with a tag to rebuild that
+  release, or with no tag for a dry run.
+- **Signed Firefox add-on (optional):** add the repository secrets
+  `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` (an API key from
+  [addons.mozilla.org](https://addons.mozilla.org/developers/addon/api/key/)).
+  Releases then also get `ldap-browser-firefox-<ver>-signed.xpi`, signed as an
+  unlisted add-on, which release Firefox can install permanently. AMO signs
+  each version only once.
+- **Dependency review** checks the dependencies added or changed in each pull
+  request and blocks strong-copyleft licenses (GPL, AGPL, SSPL).
 
 A release contains:
 
 | File | What it is |
 |---|---|
-| `ldap-browser-<ver>.zip` | the extension in an `ldap-browser-<ver>/` folder: unzip, then **Load unpacked**. Keeps the manifest `key`, so its ID matches the helper installer. |
-| `ldap-browser-<ver>-webstore.zip` | the same without `key`, ready to upload to the Chrome Web Store dashboard |
-| `ldap-browser-helper-<ver>.tar.gz` / `.zip` | the helper and its installers |
+| `ldap-browser-firefox-<ver>.xpi` | the Firefox add-on (unsigned) |
+| `ldap-browser-firefox-<ver>-signed.xpi` | the same, signed by Mozilla (when the AMO secrets are set) |
+| `ldap-browser-chrome-<ver>.zip` | the Chrome extension in an `ldap-browser-chrome-<ver>/` folder: unzip, then **Load unpacked**. Keeps the manifest `key`, so its ID matches the helper installer. |
+| `ldap-browser-chrome-<ver>-webstore.zip` | the same without `key`, ready to upload to the Chrome Web Store dashboard |
+| `ldap-browser-helper-<ver>.tar.gz` / `.zip` | the helper and its installers, for both browsers |
 
 Chrome only installs `.crx` packages from the Chrome Web Store (or through
 enterprise policy), so releases don't include one. If you publish to the store,
@@ -218,14 +290,14 @@ add the store's ID to the helper with `--extension-id`.
 
 The release tag is the only place a version is set. To release, create a GitHub
 release with a tag like `v1.2.0` (`gh release create v1.2.0 --generate-notes`).
-The release workflow stamps that version into the extension's manifest and into
-the helper (`__version__`), and names the artifacts after it.
+The release workflow stamps that version into both manifests and into the
+helper (`__version__`), and names the artifacts after it.
 
-- Tags must be `vMAJOR.MINOR.PATCH` (or the same without the `v`). Chrome
+- Tags must be `vMAJOR.MINOR.PATCH` (or the same without the `v`). Extension
   versions are up to four integers of 0–65535 and don't accept pre-release
   suffixes such as `-rc1`.
-- In the source tree, both the manifest and the helper always say `0.0.0`,
-  which marks a development build. Don't edit them by hand.
+- In the source tree, the manifests and the helper always say `0.0.0`, which
+  marks a development build. Don't edit them by hand.
 - The Server tab shows the extension's and the helper's versions. If a released
   extension finds a helper from a different release, the connect page tells you
   to install the matching helper bundle. Development builds are exempt.
@@ -233,20 +305,23 @@ the helper (`__version__`), and names the artifacts after it.
 ### Layout
 
 ```
-extension/
-  manifest.json     MV3 manifest (nativeMessaging, storage, omnibox "ldap", key)
-  background.js     service worker: toolbar button + address-bar keyword
-  browser.html/.css/.js  the browser UI
-  native.js         promise client for the native port (reassembles >1 MB replies)
-  ldap-util.js      DN parsing, ldap:// URLs, LDIF and CSV export
-  icons/            PNG icons (rendered from assets/icon.svg)
-assets/icon.svg     icon source
+extension/              shared by both browsers
+  api.js                the WebExtension namespace (browser / chrome)
+  browser.html/.css/.js the browser UI
+  native.js             promise client for the native port (reassembles >1 MB replies)
+  ldap-util.js          DN parsing, ldap:// URLs, LDIF and CSV export
+  icons/                PNG icons (rendered from assets/icon.svg)
+platforms/
+  chrome/               manifest.json (service worker, key) + background.js
+  firefox/              manifest.json (gecko ID, ext+ldap handlers) + background.js
+assets/icon.svg         icon source
 host/
-  ldap_browser_host.py   the native helper (ldap3)
+  ldap_browser_host.py  the native helper (ldap3)
   requirements.txt
 install.sh / install.ps1
-scripts/package.sh  release artifacts
-.github/workflows/  CI, release, dependency review
+scripts/build.sh        assemble build/chrome and build/firefox
+scripts/package.sh      release artifacts
+.github/workflows/      CI, release, dependency review
 tests/
 ```
 
@@ -265,7 +340,7 @@ returns `"code": "untrusted_cert"` with `endpoint`, `reason` and `certificate`
 (`subject`, `issuer`, `altNames`, `notBefore`, `notAfter`, `serial`, `sha256`,
 `sha1`, `pem`, …), which the helper reads from the server without binding.
 Replies over ~768 KB are split into `{"id", "chunk", "of", "data"}` frames,
-because Chrome limits messages from a native host to 1 MB.
+because both browsers limit messages from a native host to 1 MB.
 
 | op           | params |
 |--------------|--------|
@@ -278,8 +353,7 @@ because Chrome limits messages from a native host to 1 MB.
 
 ## License
 
-LDAP Browser for Chrome is licensed under the
-[Apache License 2.0](LICENSE) (`Apache-2.0`).
+LDAP Browser is licensed under the [Apache License 2.0](LICENSE) (`Apache-2.0`).
 
 The helper's dependencies are [ldap3](https://github.com/cannatag/ldap3) (LGPL-3.0),
 [pyasn1](https://github.com/pyasn1/pyasn1) (BSD-2-Clause) and
