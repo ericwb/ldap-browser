@@ -227,15 +227,42 @@ def test_exception_is_ignored_once_the_certificate_verifies(slapd):
     assert info["certificate"]["trust"] == "verified"
 
 
-def test_name_mismatch_is_an_untrusted_certificate(slapd):
-    # ldap3 never matches IP addresses against the certificate, so connecting
-    # by IP is a name mismatch even with the right CA.
-    with pytest.raises(h.UntrustedCertificate) as caught:
-        connect(slapd, port=slapd["tls_port"], security="ldaps", host="127.0.0.1", caFile=slapd["ca"])
-    assert "isn't valid for this server name" in caught.value.data["reason"]
-    s, info = connect(slapd, port=slapd["tls_port"], security="ldaps", host="127.0.0.1", caFile=slapd["ca"],
-                      trustCert=caught.value.data["certificate"]["sha256"])
-    assert info["certificate"]["trust"] == "exception"
+def make_cert(directory, subject, alt_names, name="cert"):
+    """Self-signed certificate via an openssl config file, so non-ASCII
+    subjects work on Windows too (openssl.exe mangles them as arguments)."""
+    conf, cert, key = directory / f"{name}.cnf", directory / f"{name}.pem", directory / f"{name}.key"
+    dn = "\n".join(f"{k} = {v}" for k, v in subject)
+    conf.write_text(
+        "[req]\nprompt = no\nutf8 = yes\nstring_mask = utf8only\ndistinguished_name = dn\n"
+        f"x509_extensions = ext\n[dn]\n{dn}\n[ext]\nsubjectAltName = {alt_names}\n",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-config", str(conf),
+         "-keyout", str(key), "-out", str(cert)],
+        check=True, capture_output=True,
+    )
+    return cert, key
+
+
+def test_name_mismatch_is_an_untrusted_certificate(slapd, tmp_path):
+    """A certificate from a trusted CA, but for another name."""
+    from conftest import _tls_proxy
+
+    cert, key = make_cert(tmp_path, [("CN", "other.example")], "DNS:other.example", "other")
+    proxy = _tls_proxy(cert, key, slapd["port"])
+    port = proxy.getsockname()[1]
+    try:
+        with pytest.raises(h.UntrustedCertificate) as caught:
+            connect(slapd, port=port, security="ldaps", host="localhost", caFile=str(cert))
+        assert "isn't valid for this server name" in caught.value.data["reason"]
+        assert caught.value.data["certificate"]["altNames"] == ["DNS:other.example"]
+        s, info = connect(slapd, port=port, security="ldaps", host="localhost", caFile=str(cert),
+                          trustCert=caught.value.data["certificate"]["sha256"])
+        assert info["certificate"]["trust"] == "exception"
+        s.disconnect()
+    finally:
+        proxy.close()
 
 
 def test_starttls_untrusted_cert_and_exception(slapd):
@@ -264,13 +291,10 @@ def test_parse_certificate_matches_python_decoder(tmp_path):
     """Check the DER reader against CPython's own certificate decoder."""
     import ssl
 
-    cert, key = tmp_path / "c.pem", tmp_path / "k.pem"
-    subprocess.run(
-        ["openssl", "req", "-x509", "-utf8", "-newkey", "rsa:2048", "-nodes", "-days", "30",
-         "-subj", "/C=US/ST=Ohio/O=Ex\u00e4mple Corp/OU=IT/CN=dc01.corp.example",
-         "-addext", "subjectAltName=DNS:dc01.corp.example,DNS:*.corp.example,IP:10.0.0.5,IP:fd00::1,email:a@b.c",
-         "-keyout", str(key), "-out", str(cert)],
-        check=True, capture_output=True,
+    cert, _ = make_cert(
+        tmp_path,
+        [("C", "US"), ("ST", "Ohio"), ("O", "Ex\u00e4mple Corp"), ("OU", "IT"), ("CN", "dc01.corp.example")],
+        "DNS:dc01.corp.example,DNS:*.corp.example,IP:10.0.0.5,IP:fd00::1,email:a@b.c",
     )
     der = ssl.PEM_cert_to_DER_cert(cert.read_text())
     info = h.parse_certificate(der)
