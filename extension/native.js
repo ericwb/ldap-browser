@@ -1,8 +1,10 @@
 /* Thin promise-based client for the ldap_browser_host native helper.
  *
- * Every LdapHost owns one native port, which Chrome backs with its own
+ * Every LdapHost owns one native port, which the browser backs with its own
  * helper process, so each browser tab has an independent LDAP session.
  */
+
+import { ext } from "./api.js";
 
 export const HOST_NAME = "ldap_browser_host";
 
@@ -19,20 +21,22 @@ export class LdapHost {
 
   _ensurePort() {
     if (this.port) return this.port;
-    const port = chrome.runtime.connectNative(HOST_NAME);
+    const port = ext.runtime.connectNative(HOST_NAME);
     port.onMessage.addListener((msg) => this._onMessage(msg));
-    port.onDisconnect.addListener(() => {
-      // Chrome reports why a native port closed through runtime.lastError
+    port.onDisconnect.addListener((p) => {
+      // Why the port closed: Firefox sets port.error, Chrome runtime.lastError
       // (reading it here also stops Chrome logging it as "unchecked").
-      const why = (chrome.runtime.lastError && chrome.runtime.lastError.message) || "The LDAP helper exited.";
+      const lastError = ext.runtime.lastError;
+      const why =
+        (p && p.error && p.error.message) || (lastError && lastError.message) || "The LDAP helper exited.";
       let err;
       if (/forbidden/i.test(why)) {
         // The helper is registered, but for another extension ID.
         err = new HostMissingError(
           `${why} The helper is registered for a different extension ID; re-run the installer ` +
-          `with --extension-id ${chrome.runtime.id}.`,
+          `with --extension-id ${ext.runtime.id}.`,
         );
-      } else if (/not found|manifest/i.test(why)) {
+      } else if (/no such native application|not found|manifest/i.test(why)) {
         err = new HostMissingError(why);
       } else {
         err = new Error(why);

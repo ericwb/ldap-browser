@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "LDAP Browser",
+  "version": "0.0.0",
+  "description": "Browse Active Directory and LDAP directories: tree view, entry details, LDAP filter search and LDIF export.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ldap-browser@ericwb.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "storage"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "action": {
+    "default_title": "Open LDAP Browser",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "omnibox": {
+    "keyword": "ldap"
+  },
+  "protocol_handlers": [
+    {
+      "protocol": "ext+ldap",
+      "name": "LDAP Browser",
+      "uriTemplate": "/browser.html#%s"
+    },
+    {
+      "protocol": "ext+ldaps",
+      "name": "LDAP Browser",
+      "uriTemplate": "/browser.html#%s"
+    }
+  ]
+}

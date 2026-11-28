@@ -21,7 +21,7 @@ jobs:
       - run: flake8 host tests
 
   extension:
-    name: extension (manifest check, JS tests)
+    name: extension (manifests, web-ext lint, JS tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,18 +30,25 @@ jobs:
           node-version: lts/*
       - name: JS unit tests
         run: node --test tests/*.test.mjs
-      - name: Check manifest
+      - name: Build both extensions
+        run: scripts/build.sh
+      - name: Check manifests
         run: |
           python3 - <<'PY'
           import json, os
-          m = json.load(open("extension/manifest.json"))
-          assert m["manifest_version"] == 3
-          assert m["version"] == "0.0.0", "versions come from release tags"
-          for path in [m["background"]["service_worker"], *m["icons"].values(),
-                       *m["action"]["default_icon"].values()]:
-              assert os.path.isfile(os.path.join("extension", path)), path
-          print("manifest OK")
+          for browser in ("chrome", "firefox"):
+              root = os.path.join("build", browser)
+              m = json.load(open(os.path.join(root, "manifest.json")))
+              assert m["manifest_version"] == 3
+              assert m["version"] == "0.0.0", "versions come from release tags"
+              bg = m["background"]
+              scripts = [bg["service_worker"]] if browser == "chrome" else bg["scripts"]
+              for path in [*scripts, *m["icons"].values(), *m["action"]["default_icon"].values()]:
+                  assert os.path.isfile(os.path.join(root, path)), (browser, path)
+              print(browser, "manifest OK")
           PY
+      - name: Lint Firefox add-on
+        run: npx --yes web-ext@10.8.0 lint --source-dir build/firefox --warnings-as-errors
 
   test:
     name: test (${{ matrix.os }}, ${{ matrix.python-version }})
@@ -105,7 +112,7 @@ jobs:
         run: pytest -v -rs tests/test_host.py
 
   ui:
-    name: ui (Playwright Chromium)
+    name: ui (Playwright Chromium + Firefox)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -124,7 +131,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r host/requirements.txt pytest playwright
-          python -m playwright install --with-deps chromium
+          python -m playwright install --with-deps chromium firefox
       - name: Run UI tests
         env:
           UI_SHOTS: ui-screenshots
@@ -153,15 +160,31 @@ jobs:
         run: |
           ./install.sh --extension-id abcdefghijklmnopabcdefghijklmnop
           ./install.sh --uninstall
+      # Windows PowerShell 5.1 ("powershell"), which the README tells people
+      # to use, behaves differently from pwsh 7 (e.g. it writes BOMs).
       - name: Install helper (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: powershell
         run: |
           ./install.ps1
-          $key = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\ldap_browser_host"
-          $manifest = (Get-ItemProperty -Path $key)."(default)"
-          Get-Content $manifest
-          # Send a "hello" through the registered launcher, as Chrome would.
-          $launcher = (Get-Content $manifest | ConvertFrom-Json).path
+          $keys = @{
+            chrome = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\ldap_browser_host"
+            firefox = "HKCU:\Software\Mozilla\NativeMessagingHosts\ldap_browser_host"
+          }
+          foreach ($browser in $keys.Keys) {
+            $manifest = (Get-ItemProperty -Path $keys[$browser])."(default)"
+            Write-Host "== $browser -> $manifest"
+            Get-Content $manifest
+            # Browsers reject manifests that start with a UTF-8 byte-order mark.
+            $bytes = [System.IO.File]::ReadAllBytes($manifest)
+            if ($bytes[0] -eq 0xEF) { Write-Error "$manifest starts with a byte-order mark"; exit 1 }
+            $json = Get-Content -Raw $manifest | ConvertFrom-Json
+            if ($browser -eq "firefox" -and -not $json.allowed_extensions) { Write-Error "no allowed_extensions"; exit 1 }
+            if ($browser -eq "chrome" -and -not $json.allowed_origins) { Write-Error "no allowed_origins"; exit 1 }
+          }
+          # Send a "hello" through the registered launcher, as the browser would.
+          $launcher = (Get-Content -Raw (Get-ItemProperty -Path $keys.chrome)."(default)" | ConvertFrom-Json).path
           python -c "import json,struct,subprocess,sys; m=json.dumps({'id':1,'op':'hello'}).encode(); o=subprocess.run([sys.argv[1]],input=struct.pack('@I',len(m))+m,capture_output=True,timeout=60).stdout; n=struct.unpack('@I',o[:4])[0]; r=json.loads(o[4:4+n]); print(r); sys.exit(0 if r['ok'] else 1)" $launcher
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           ./install.ps1 -Uninstall
+          if (Test-Path $keys.firefox) { Write-Error "uninstall left the Firefox key"; exit 1 }
