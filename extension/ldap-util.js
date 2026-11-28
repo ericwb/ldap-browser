@@ -57,7 +57,7 @@ export function isDnUnder(dn, base) {
 export function parseTarget(text) {
   let s = (text || "").trim();
   const out = { host: s, port: undefined, security: undefined, base: undefined };
-  // Also accept the ext+ldap:// / ext+ldaps:// (and web+) forms the Firefox build registers; harmless here.
+  // Also accept the ext+ldap:// / ext+ldaps:// (and web+) forms the Firefox build registers.
   const m = /^(?:ext\+|web\+)?(ldaps?|ldapi):\/\/([^/?#]*)(?:\/([^?#]*))?/i.exec(s);
   if (m) {
     out.security = m[1].toLowerCase() === "ldaps" ? "ldaps" : undefined;

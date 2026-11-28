@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Native messaging host for the LDAP Browser Chrome extension.
+"""Native messaging host for the LDAP Browser extension (Firefox and Chrome).
 
 Browser extensions cannot open raw TCP sockets, so this small helper speaks
 LDAP on the extension's behalf. It reads length-prefixed JSON requests on
 stdin and writes length-prefixed JSON responses on stdout, as described in
-https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging
+https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/Native_messaging
+and https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging
 
 Each browser tab that connects gets its own host process, so one process
 holds at most one LDAP connection.
@@ -38,7 +39,7 @@ __version__ = "0.0.0"
 MIN_PYTHON = (3, 11)
 
 PROTOCOL_VERSION = 1
-# Chrome rejects host->extension messages over 1 MB; stay well under it.
+# Both browsers reject host->extension messages over 1 MB; stay well under it.
 MAX_MESSAGE = 768 * 1024
 DEFAULT_PAGE = 500
 
@@ -66,7 +67,7 @@ def _write_raw(stream, obj):
 
 
 def write_message(stream, obj):
-    """Write a message, splitting it into chunks if it is too big for Chrome."""
+    """Write a message, splitting it into chunks if it is too big for the browser."""
     text = json.dumps(obj, separators=(",", ":"))
     if len(text.encode("utf-8")) <= MAX_MESSAGE:
         _write_raw(stream, obj)

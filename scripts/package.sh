@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 # Build release artifacts into dist/:
 #
-#   ldap-browser-<ver>.zip              the extension, in a folder for "Load unpacked"
-#                                       (keeps the manifest "key", so the extension ID
-#                                       matches the one the helper installer allows)
-#   ldap-browser-<ver>-webstore.zip     the same without "key", for Chrome Web Store upload
-#   ldap-browser-helper-<ver>.tar.gz    native helper + installers (macOS/Linux)
-#   ldap-browser-helper-<ver>.zip       the same, for Windows
-#   *.sha256                            checksums
+#   ldap-browser-chrome-<ver>.zip           Chrome extension, in a folder for "Load unpacked"
+#                                           (keeps the manifest "key", so the extension ID
+#                                           matches the one the helper installer allows)
+#   ldap-browser-chrome-<ver>-webstore.zip  the same without "key", for Chrome Web Store upload
+#   ldap-browser-firefox-<ver>.xpi          Firefox add-on (unsigned; the release workflow can
+#                                           also sign it on addons.mozilla.org)
+#   ldap-browser-helper-<ver>.tar.gz        native helper + installers (macOS/Linux), for both
+#   ldap-browser-helper-<ver>.zip           the same, for Windows
+#   *.sha256                                checksums
 #
 # Usage: scripts/package.sh [VERSION]
 #
 # Versions come from release tags: the release workflow passes the tag (v1.2.3
 # or 1.2.3). Without an argument, the tag on HEAD is used if there is one,
 # otherwise 0.0.0 (a development build). The version is stamped into staged
-# copies of the extension manifest and the helper; the source tree is never
-# modified and always says 0.0.0.
+# copies of the manifests and the helper; the source tree is never modified
+# and always says 0.0.0.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -27,8 +29,8 @@ if [[ -z "$VERSION" ]]; then
   VERSION="$(git describe --tags --exact-match 2>/dev/null || echo 0.0.0)"
   VERSION="${VERSION#v}"
 fi
-# Chrome extension versions are 1-4 dot-separated integers, each 0-65535
-# with no leading zeros (no pre-release tags).
+# Valid for both browsers: 1-4 dot-separated integers, each 0-65535 with no
+# leading zeros (Chrome's rule, which also satisfies Firefox; no pre-release tags).
 if ! python3 -c '
 import re, sys
 v = sys.argv[1]
@@ -42,24 +44,27 @@ fi
 DIST="${DIST:-$ROOT/dist}"
 STAGE="$DIST/stage"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/extension" "$STAGE/webstore" "$STAGE/unpacked"
+mkdir -p "$STAGE"
 rm -f "$DIST"/ldap-browser-*
 
-# --- extension ---------------------------------------------------------------
-EXT_NAME="ldap-browser-$VERSION"
-cp -R extension/. "$STAGE/extension/"
-cp LICENSE "$STAGE/extension/"
-python3 - "$STAGE/extension/manifest.json" "$VERSION" <<'PY'
-import json, sys
-path, version = sys.argv[1:]
-manifest = json.load(open(path))
-manifest["version"] = version
-with open(path, "w") as f:
-    json.dump(manifest, f, indent=2)
-    f.write("\n")
-PY
-# The Chrome Web Store assigns its own ID and rejects a "key" it didn't issue.
-cp -R "$STAGE/extension/." "$STAGE/webstore/"
+# Fixed timestamps and file order make the archives reproducible.
+reproducible() { find "$@" -exec touch -t 198001010000 {} +; }
+zip_contents() { (cd "$1" && find . -type f ! -name '.*' | LC_ALL=C sort | sed 's|^\./||' | zip -X -q "$2" -@); }
+
+# --- extensions ----------------------------------------------------------------
+BUILD_DIR="$STAGE/build" scripts/build.sh "$VERSION" >/dev/null
+CHROME="ldap-browser-chrome-$VERSION"
+FIREFOX="ldap-browser-firefox-$VERSION"
+
+# Chrome, unpacked: files inside an ldap-browser-chrome-<ver>/ folder to unzip and load.
+mkdir -p "$STAGE/unpacked"
+cp -R "$STAGE/build/chrome" "$STAGE/unpacked/$CHROME"
+reproducible "$STAGE/unpacked"
+(cd "$STAGE/unpacked" && find "$CHROME" -type f ! -name '.*' | LC_ALL=C sort | zip -X -q "$DIST/$CHROME.zip" -@)
+
+# Chrome Web Store: manifest.json at the root, and no "key" (the store assigns
+# its own ID and rejects a key it didn't issue).
+cp -R "$STAGE/build/chrome" "$STAGE/webstore"
 python3 - "$STAGE/webstore/manifest.json" <<'PY'
 import json, sys
 path = sys.argv[1]
@@ -69,13 +74,12 @@ with open(path, "w") as f:
     json.dump(manifest, f, indent=2)
     f.write("\n")
 PY
-cp -R "$STAGE/extension" "$STAGE/unpacked/$EXT_NAME"
-# Fixed timestamps and file order make the archives reproducible.
-find "$STAGE/extension" "$STAGE/webstore" "$STAGE/unpacked" -exec touch -t 198001010000 {} +
-# Unpacked build: files inside an ldap-browser-<ver>/ folder to unzip and load.
-(cd "$STAGE/unpacked" && find "$EXT_NAME" -type f ! -name '.*' | LC_ALL=C sort | zip -X -q "$DIST/$EXT_NAME.zip" -@)
-# Web Store build: manifest.json at the root of the zip.
-(cd "$STAGE/webstore" && find . -type f ! -name '.*' | LC_ALL=C sort | sed 's|^\./||' | zip -X -q "$DIST/$EXT_NAME-webstore.zip" -@)
+reproducible "$STAGE/webstore"
+zip_contents "$STAGE/webstore" "$DIST/$CHROME-webstore.zip"
+
+# Firefox: an .xpi is a zip with manifest.json at the root.
+reproducible "$STAGE/build/firefox"
+zip_contents "$STAGE/build/firefox" "$DIST/$FIREFOX.xpi"
 
 # --- helper bundle -----------------------------------------------------------
 NAME="ldap-browser-helper-$VERSION"
@@ -93,13 +97,13 @@ open(path, "w").write(src)
 PY
 cp LICENSE "$B/"
 chmod 755 "$B/install.sh"
-find "$B" -exec touch -t 198001010000 {} +
+reproducible "$B"
 tar -C "$STAGE" -czf "$DIST/$NAME.tar.gz" "$NAME"
 (cd "$STAGE" && find "$NAME" -type f | LC_ALL=C sort | zip -X -q "$DIST/$NAME.zip" -@)
 
 # --- checksums -----------------------------------------------------------------
 cd "$DIST"
-for f in "$EXT_NAME".zip "$EXT_NAME"-webstore.zip "$NAME".tar.gz "$NAME".zip; do
+for f in "$CHROME".zip "$CHROME"-webstore.zip "$FIREFOX".xpi "$NAME".tar.gz "$NAME".zip; do
   shasum -a 256 "$f" > "$f.sha256"
 done
 ls -l "$DIST"/ldap-browser-*

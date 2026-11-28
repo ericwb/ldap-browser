@@ -1,3 +1,4 @@
+import { ext } from "./api.js";
 import { LdapHost, HostMissingError } from "./native.js";
 import { splitDn, normDn, isDnUnder, parseTarget, toLdif, toCsv } from "./ldap-util.js";
 
@@ -129,7 +130,7 @@ const DEV_VERSION = "0.0.0";
 
 function addonVersion() {
   try {
-    return chrome.runtime.getManifest().version;
+    return ext.runtime.getManifest().version;
   } catch {
     return null;
   }
@@ -153,18 +154,18 @@ function checkVersions(hello) {
 }
 
 /* =====================================================================
- * Saved connection profiles (chrome.storage.local, never passwords)
+ * Saved connection profiles (extension storage, never passwords)
  * ===================================================================== */
 
 const PROFILE_FIELDS = ["host", "port", "security", "verifyCert", "caFile", "auth", "user", "base"];
 
 async function loadProfiles() {
-  const { profiles = [] } = await chrome.storage.local.get("profiles");
+  const { profiles = [] } = await ext.storage.local.get("profiles");
   return profiles;
 }
 
 async function saveProfiles(profiles) {
-  await chrome.storage.local.set({ profiles });
+  await ext.storage.local.set({ profiles });
 }
 
 function formValues() {
@@ -298,21 +299,21 @@ function formEndpoint() {
 }
 
 async function loadCertExceptions() {
-  const { certExceptions = {} } = await chrome.storage.local.get("certExceptions");
+  const { certExceptions = {} } = await ext.storage.local.get("certExceptions");
   return certExceptions;
 }
 
 async function saveCertException(endpoint, cert) {
   const all = await loadCertExceptions();
   all[endpoint] = { sha256: cert.sha256, subject: cert.subject || "", saved: new Date().toISOString() };
-  await chrome.storage.local.set({ certExceptions: all });
+  await ext.storage.local.set({ certExceptions: all });
 }
 
 async function forgetCertException(endpoint) {
   const all = await loadCertExceptions();
   delete all[endpoint];
   sessionExceptions.delete(endpoint);
-  await chrome.storage.local.set({ certExceptions: all });
+  await ext.storage.local.set({ certExceptions: all });
 }
 
 async function syncCertNote() {
