@@ -464,18 +464,26 @@ def test_package_stamps_tag_version(tmp_path, arg, want):
     root = HOST_SCRIPT.parent.parent
     env = dict(os.environ, DIST=str(tmp_path))
     subprocess.run(["bash", str(root / "scripts" / "package.sh"), arg], check=True, capture_output=True, env=env)
-    with zipfile.ZipFile(tmp_path / f"ldap-browser-{want}.zip") as z:
-        manifest = json.loads(z.read(f"ldap-browser-{want}/manifest.json"))
+    with zipfile.ZipFile(tmp_path / f"ldap-browser-chrome-{want}.zip") as z:
+        manifest = json.loads(z.read(f"ldap-browser-chrome-{want}/manifest.json"))
         assert manifest["version"] == want
         assert manifest["key"]  # keeps the fixed unpacked extension ID
-    with zipfile.ZipFile(tmp_path / f"ldap-browser-{want}-webstore.zip") as z:
+        assert manifest["background"] == {"service_worker": "background.js"}
+        assert f"ldap-browser-chrome-{want}/api.js" in z.namelist()
+    with zipfile.ZipFile(tmp_path / f"ldap-browser-chrome-{want}-webstore.zip") as z:
         manifest = json.loads(z.read("manifest.json"))
         assert manifest["version"] == want
         assert "key" not in manifest
+    with zipfile.ZipFile(tmp_path / f"ldap-browser-firefox-{want}.xpi") as z:
+        manifest = json.loads(z.read("manifest.json"))
+        assert manifest["version"] == want
+        assert manifest["browser_specific_settings"]["gecko"]["id"] == "ldap-browser@ericwb.github.io"
+        assert "key" not in manifest and "api.js" in z.namelist()
     helper = (tmp_path / "stage" / f"ldap-browser-helper-{want}" / "host" / "ldap_browser_host.py").read_text()
     assert f'__version__ = "{want}"' in helper
     # the source tree is untouched
-    assert json.loads((root / "extension" / "manifest.json").read_text())["version"] == "0.0.0"
+    for browser in ("chrome", "firefox"):
+        assert json.loads((root / "platforms" / browser / "manifest.json").read_text())["version"] == "0.0.0"
     assert '__version__ = "0.0.0"' in HOST_SCRIPT.read_text()
 
 

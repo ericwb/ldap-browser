@@ -1,12 +1,13 @@
 """End-to-end UI test: the real extension page, the real native host, and a
-real slapd, driven with Playwright's Chromium.
+real slapd, driven with Playwright's Chromium and Firefox.
 
-The page is served over HTTP with a tiny `chrome.*` shim whose
+The page is served over HTTP with a tiny WebExtension API shim (exposed as
+`chrome` in Chromium and `browser` in Firefox, like the real browsers) whose
 connectNative() relays messages to a host subprocess through /native, so
-everything except Chrome's own native-messaging plumbing is exercised.
+everything except the browsers' own native-messaging plumbing is exercised.
 
 Run with:  pytest tests/test_ui.py   (needs `pip install playwright` and
-`playwright install chromium`). Set UI_SHOTS=dir to keep screenshots.
+`playwright install chromium firefox`). Set UI_SHOTS=dir to keep screenshots.
 """
 
 import json
@@ -30,8 +31,8 @@ HOST = ROOT / "host" / "ldap_browser_host.py"
 SHIM = """
 (() => {
   const data = {};
-  // Chromium defines window.chrome on ordinary pages too; replace it.
-  Object.defineProperty(window, "chrome", { configurable: true, writable: true, value: {
+  const firefox = window.__engine === "firefox";
+  const api = {
     runtime: {
       id: "nafnjcbgakncgbjkadbdonfdpkhcjddf",
       lastError: undefined,
@@ -43,13 +44,16 @@ SHIM = """
           onMessage: { addListener: (f) => onMsg.push(f) },
           onDisconnect: { addListener: (f) => onDisc.push(f) },
           postMessage(msg) {
-            // Tests can make Chrome refuse to start the helper: like Chrome,
-            // set runtime.lastError only while onDisconnect listeners run.
+            // Tests can make the browser refuse to start the helper. Firefox
+            // reports why on port.error; Chrome sets runtime.lastError only
+            // while onDisconnect listeners run.
             if (window.__nativeError) {
               setTimeout(() => {
-                window.chrome.runtime.lastError = { message: window.__nativeError };
+                const error = { message: window.__nativeError };
+                if (firefox) this.error = error;
+                else api.runtime.lastError = error;
                 onDisc.forEach((f) => f(this));
-                window.chrome.runtime.lastError = undefined;
+                api.runtime.lastError = undefined;
               });
               return;
             }
@@ -61,7 +65,9 @@ SHIM = """
                   fr.result.version = window.__helperVersion;
                 }
                 onMsg.forEach((f) => f(fr));
-              }));
+              }))
+              // A reload cancels requests from the previous page load.
+              .catch(() => {});
           },
           disconnect() {},
         };
@@ -71,7 +77,14 @@ SHIM = """
       async get(k) { return { [k]: data[k] }; },
       async set(o) { Object.assign(data, o); },
     } },
-  } });
+  };
+  window.__ext = api;  // for tests
+  if (firefox) {
+    window.browser = api;
+  } else {
+    // Chromium defines window.chrome on ordinary pages too; replace it.
+    Object.defineProperty(window, "chrome", { configurable: true, writable: true, value: api });
+  }
 })();
 """
 
@@ -120,22 +133,24 @@ def make_handler(bridge):
     return partial(Handler, directory=str(EXT))
 
 
-@pytest.fixture
-def page(slapd):
+@pytest.fixture(params=["chromium", "firefox"])
+def page(slapd, request):
     bridge = Bridge()
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(bridge))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with pw.sync_playwright() as p:
-        browser = p.chromium.launch()
+        engine = request.param
+        browser = getattr(p, engine).launch()
         ctx = browser.new_context(
             viewport={"width": 1360, "height": 860}, color_scheme=os.environ.get("UI_SCHEME", "light")
         )
-        ctx.add_init_script(SHIM)
+        ctx.add_init_script(f"window.__engine = {engine!r};" + SHIM)
         pg = ctx.new_page()
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(f"http://127.0.0.1:{server.server_address[1]}/browser.html")
         pg.errors = errors
+        pg.engine = engine
         yield pg
         browser.close()
     server.shutdown()
@@ -146,7 +161,7 @@ def shot(page, name):
     d = os.environ.get("UI_SHOTS")
     if d:
         Path(d).mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(Path(d) / f"{name}.png"))
+        page.screenshot(path=str(Path(d) / f"{page.engine}-{name}.png"))
 
 
 def test_browse_entry_and_search(page, slapd):
@@ -244,6 +259,19 @@ def test_bad_password_shows_error(page, slapd):
     assert page.errors == []
 
 
+def test_protocol_handler_url_prefills_form(page):
+    """Firefox opens ext+ldaps://... links as browser.html#<encoded url>."""
+    from urllib.parse import quote
+
+    base = page.url.split("#")[0]
+    page.goto(base + "#" + quote("ext+ldaps://dc01.corp.example:3269/DC=corp,DC=example", safe=""))
+    page.wait_for_function("document.querySelector('input[name=host]').value === 'dc01.corp.example'")
+    assert page.input_value("input[name=port]") == "3269"
+    assert page.input_value("select[name=security]") == "ldaps"
+    assert page.input_value("input[name=base]") == "DC=corp,DC=example"
+    assert page.errors == []
+
+
 def test_omnibox_url_prefills_form(page):
     """The `ldap` omnibox keyword opens browser.html#<encoded server or URL>."""
     from urllib.parse import quote
@@ -279,7 +307,7 @@ def test_matching_release_versions_have_no_warning(page):
 
 
 def test_dev_build_has_no_version_warning(page):
-    page.wait_for_function("window.chrome && window.chrome.runtime !== undefined")
+    page.wait_for_function("window.__ext !== undefined")
     page.wait_for_timeout(500)
     assert page.locator("#version-warning").is_hidden()
 
@@ -288,12 +316,13 @@ def test_dev_build_has_no_version_warning(page):
     "error, detail",
     [
         ("Specified native messaging host not found.", "not found"),
+        ("No such native application ldap_browser_host", "No such native application"),
         ("Access to the specified native messaging host is forbidden.",
          "--extension-id nafnjcbgakncgbjkadbdonfdpkhcjddf"),
     ],
 )
 def test_helper_missing_banner(page, error, detail):
-    """Chrome reports a missing or wrongly registered helper via runtime.lastError."""
+    """A missing or wrongly registered helper shows the install banner."""
     page.context.add_init_script(f"window.__nativeError = {json.dumps(error)}")
     page.reload()
     page.wait_for_selector("#host-missing:not([hidden])")
@@ -341,7 +370,7 @@ def test_untrusted_certificate_dialog(page, slapd):
     assert page.text_content("#server-cert-trust") == "Trusted by you (exception)"
     assert fp in page.text_content("#server-cert-body")
     shot(page, "cert-2-server-tab")
-    stored = page.evaluate("chrome.storage.local.get('certExceptions')")["certExceptions"]
+    stored = page.evaluate("__ext.storage.local.get('certExceptions')")["certExceptions"]
     assert stored[endpoint]["sha256"] == fp
 
     # Next time the saved exception is used without asking, and can be forgotten.
@@ -357,7 +386,7 @@ def test_untrusted_certificate_dialog(page, slapd):
     page.wait_for_selector("#cert-exception-note:not([hidden])")
     page.click("#btn-forget-cert")
     page.wait_for_selector("#cert-exception-note", state="hidden")
-    assert page.evaluate("chrome.storage.local.get('certExceptions')")["certExceptions"] == {}
+    assert page.evaluate("__ext.storage.local.get('certExceptions')")["certExceptions"] == {}
     assert page.errors == []
 
 
@@ -365,7 +394,7 @@ def test_changed_certificate_is_called_out(page, slapd):
     endpoint = f"localhost:{slapd['tls_port']}"
     old = ":".join(["AB"] * 32)
     page.evaluate(
-        "([k, fp]) => chrome.storage.local.set({certExceptions: {[k]: {sha256: fp, subject: 'CN=old'}}})",
+        "([k, fp]) => __ext.storage.local.set({certExceptions: {[k]: {sha256: fp, subject: 'CN=old'}}})",
         [endpoint, old],
     )
     _fill_ldaps(page, slapd)
@@ -377,7 +406,7 @@ def test_changed_certificate_is_called_out(page, slapd):
     # Continue for this tab only: the stale saved exception is dropped.
     page.click("#cert-continue")
     page.wait_for_selector("#view-browse:not([hidden])")
-    assert endpoint not in page.evaluate("chrome.storage.local.get('certExceptions')")["certExceptions"]
+    assert endpoint not in page.evaluate("__ext.storage.local.get('certExceptions')")["certExceptions"]
     assert page.errors == []
 
 

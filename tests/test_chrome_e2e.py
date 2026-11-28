@@ -14,6 +14,7 @@ NativeMessagingHosts on macOS and Linux, so it is skipped on Windows.
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -22,7 +23,6 @@ import pytest
 pw = pytest.importorskip("playwright.sync_api")
 
 ROOT = Path(__file__).resolve().parent.parent
-EXT = ROOT / "extension"
 HOST = ROOT / "host" / "ldap_browser_host.py"
 EXT_ID = "nafnjcbgakncgbjkadbdonfdpkhcjddf"
 
@@ -45,7 +45,16 @@ def _register_helper(profile, ext_id):
     }))
 
 
-def _launch(p, profile):
+@pytest.fixture(scope="module")
+def chrome_build(tmp_path_factory):
+    """build/chrome, assembled by scripts/build.sh into a temporary directory."""
+    out = tmp_path_factory.mktemp("build")
+    subprocess.run(["bash", str(ROOT / "scripts" / "build.sh")], check=True, capture_output=True,
+                   env=dict(os.environ, BUILD_DIR=str(out)))
+    return out / "chrome"
+
+
+def _launch(p, profile, ext):
     try:
         # channel="chromium" runs the full browser in new headless mode, which
         # (unlike the headless shell) can load extensions.
@@ -53,7 +62,7 @@ def _launch(p, profile):
             str(profile),
             channel="chromium",
             headless=os.environ.get("E2E_HEADED") != "1",
-            args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"],
+            args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"],
         )
     except Exception as exc:  # browser not installed
         pytest.skip(f"Chromium unavailable: {exc}")
@@ -64,11 +73,11 @@ def _extension_id(ctx):
     return workers[0].url.split("/")[2]
 
 
-def test_extension_talks_to_helper(tmp_path, slapd):
+def test_extension_talks_to_helper(tmp_path, slapd, chrome_build):
     profile = tmp_path / "profile"
     _register_helper(profile, EXT_ID)
     with pw.sync_playwright() as p:
-        ctx = _launch(p, profile)
+        ctx = _launch(p, profile, chrome_build)
         try:
             assert _extension_id(ctx) == EXT_ID, "the manifest key should pin the extension ID"
             page = ctx.new_page()
@@ -98,12 +107,12 @@ def test_extension_talks_to_helper(tmp_path, slapd):
             ctx.close()
 
 
-def test_helper_for_other_extension_is_forbidden(tmp_path):
+def test_helper_for_other_extension_is_forbidden(tmp_path, chrome_build):
     """A helper registered for a different ID shows the reinstall hint."""
     profile = tmp_path / "profile"
     _register_helper(profile, "a" * 32)
     with pw.sync_playwright() as p:
-        ctx = _launch(p, profile)
+        ctx = _launch(p, profile, chrome_build)
         try:
             _extension_id(ctx)
             page = ctx.new_page()
@@ -114,13 +123,13 @@ def test_helper_for_other_extension_is_forbidden(tmp_path):
             ctx.close()
 
 
-def test_untrusted_certificate_dialog_through_chrome(tmp_path, slapd):
+def test_untrusted_certificate_dialog_through_chrome(tmp_path, slapd, chrome_build):
     """The certificate details survive Chrome's native messaging, and
     "Trust and continue" connects through the pinned exception."""
     profile = tmp_path / "profile"
     _register_helper(profile, EXT_ID)
     with pw.sync_playwright() as p:
-        ctx = _launch(p, profile)
+        ctx = _launch(p, profile, chrome_build)
         try:
             _extension_id(ctx)
             page = ctx.new_page()
