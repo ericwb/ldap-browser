@@ -1,16 +1,19 @@
-# Installs the LDAP Browser native helper for Chrome and other Chromium-based
-# browsers (Chromium, Edge, Brave, Vivaldi) on Windows.
+# Installs the LDAP Browser native helper for Firefox, Chrome and other
+# Chromium-based browsers (Chromium, Edge, Brave, Vivaldi) on Windows.
 #   powershell -ExecutionPolicy Bypass -File install.ps1                      install / update
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -ExtensionId <id>    also allow another
-#                                                                             extension ID (e.g. the
-#                                                                             Chrome Web Store build)
+#                                                                             Chrome extension ID (e.g.
+#                                                                             the Chrome Web Store build)
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 param([switch]$Uninstall, [string[]]$ExtensionId = @())
 $ErrorActionPreference = "Stop"
 
 $Name = "ldap_browser_host"
-# ID of the unpacked extension, fixed by the "key" in extension\manifest.json.
+# Chrome: ID of the unpacked extension, fixed by the "key" in
+# platforms\chrome\manifest.json.
 $ExtIds = @("nafnjcbgakncgbjkadbdonfdpkhcjddf")
+# Firefox: the add-on ID in platforms\firefox\manifest.json.
+$FirefoxId = "ldap-browser@ericwb.github.io"
 foreach ($id in $ExtensionId) {
   if ($id -cnotmatch '^[a-p]{32}$') { Write-Error "-ExtensionId needs a 32-letter Chrome extension ID (a-p): $id"; exit 1 }
   if ($ExtIds -notcontains $id) { $ExtIds += $id }
@@ -20,6 +23,8 @@ $HostDir = Join-Path $Root "host"
 $Venv = Join-Path $HostDir ".venv"
 $Launcher = Join-Path $HostDir "$Name.bat"
 $Manifest = Join-Path $HostDir "$Name.json"
+$FirefoxManifest = Join-Path $HostDir "$Name.firefox.json"
+$FirefoxKey = "HKCU:\Software\Mozilla\NativeMessagingHosts\$Name"
 # Each Chromium-based browser looks up native hosts under its own key.
 # (Brave reads Google Chrome's key.)
 $RegKeys = @(
@@ -30,9 +35,9 @@ $RegKeys = @(
 )
 
 if ($Uninstall) {
-  Remove-Item -Force -ErrorAction SilentlyContinue $Launcher, $Manifest
+  Remove-Item -Force -ErrorAction SilentlyContinue $Launcher, $Manifest, $FirefoxManifest
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $Venv
-  foreach ($k in $RegKeys) { Remove-Item -Force -ErrorAction SilentlyContinue $k }
+  foreach ($k in $RegKeys + $FirefoxKey) { Remove-Item -Force -ErrorAction SilentlyContinue $k }
   Write-Host "Uninstalled."
   exit 0
 }
@@ -74,6 +79,12 @@ if (-not (Test-Path $VenvPython)) {
 & $VenvPython -m pip install --quiet --disable-pip-version-check -r (Join-Path $HostDir "requirements.txt")
 if ($LASTEXITCODE -ne 0) { Write-Error "Installing the helper's Python packages failed."; exit 1 }
 
+# Browsers parse these manifests as plain JSON, which may not start with a
+# byte-order mark; Windows PowerShell 5.1's "-Encoding UTF8" writes one.
+function Write-Utf8NoBom([string]$Path) {
+  [System.IO.File]::WriteAllText($Path, ($input | Out-String), (New-Object System.Text.UTF8Encoding $false))
+}
+
 Set-Content -Encoding ASCII -Path $Launcher -Value "@echo off`r`n`"$VenvPython`" -I `"$HostDir\ldap_browser_host.py`" %*"
 
 @{
@@ -82,16 +93,32 @@ Set-Content -Encoding ASCII -Path $Launcher -Value "@echo off`r`n`"$VenvPython`"
   path = $Launcher
   type = "stdio"
   allowed_origins = @($ExtIds | ForEach-Object { "chrome-extension://$_/" })
-} | ConvertTo-Json | Set-Content -Encoding UTF8 -Path $Manifest
+} | ConvertTo-Json | Write-Utf8NoBom $Manifest
+
+# Firefox uses the same format, but lists add-on IDs in allowed_extensions.
+@{
+  name = $Name
+  description = "LDAP Browser native helper"
+  path = $Launcher
+  type = "stdio"
+  allowed_extensions = @($FirefoxId)
+} | ConvertTo-Json | Write-Utf8NoBom $FirefoxManifest
 
 foreach ($k in $RegKeys) {
   New-Item -Force -Path $k | Out-Null
   Set-ItemProperty -Path $k -Name "(Default)" -Value $Manifest
 }
+New-Item -Force -Path $FirefoxKey | Out-Null
+Set-ItemProperty -Path $FirefoxKey -Name "(Default)" -Value $FirefoxManifest
 Write-Host "Registered $Manifest for Chrome, Chromium, Edge, Brave and Vivaldi"
-Write-Host "Allowed extension IDs: $($ExtIds -join ', ')"
-if (Test-Path (Join-Path $Root "extension\manifest.json")) {
-  Write-Host "Next: chrome://extensions -> turn on Developer mode -> Load unpacked -> $Root\extension"
+Write-Host "Registered $FirefoxManifest for Firefox"
+Write-Host "Allowed extensions: Firefox $FirefoxId; Chrome $($ExtIds -join ', ')"
+if (Test-Path (Join-Path $Root "platforms")) {
+  Write-Host "Next: run scripts\build.sh (e.g. in Git Bash), then load the extension:"
+  Write-Host "  Chrome:  chrome://extensions -> Developer mode -> Load unpacked -> $Root\build\chrome"
+  Write-Host "  Firefox: about:debugging#/runtime/this-firefox -> Load Temporary Add-on -> $Root\build\firefox\manifest.json"
 } else {
-  Write-Host "Next: unzip ldap-browser-<version>.zip from the same release, then chrome://extensions -> Developer mode -> Load unpacked."
+  Write-Host "Next: install the extension from the same release:"
+  Write-Host "  Chrome:  unzip ldap-browser-chrome-<version>.zip, then chrome://extensions -> Developer mode -> Load unpacked"
+  Write-Host "  Firefox: open ldap-browser-firefox-<version>-signed.xpi (or the .xpi) in Firefox"
 }

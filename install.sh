@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# Installs the LDAP Browser native helper for Chrome and other Chromium-based
-# browsers (Chromium, Edge, Brave, Vivaldi) on macOS and Linux.
+# Installs the LDAP Browser native helper for Firefox, Chrome and other
+# Chromium-based browsers (Chromium, Edge, Brave, Vivaldi) on macOS and Linux.
 #
 #   ./install.sh                                  install / update
-#   ./install.sh --extension-id <id> [...]        also allow another extension ID
+#   ./install.sh --extension-id <id> [...]        also allow another Chrome extension ID
 #                                                 (e.g. the Chrome Web Store build)
 #   ./install.sh --uninstall
 #
 # It creates a private Python virtualenv in host/.venv, installs ldap3 into
-# it, and registers host/ldap_browser_host with each installed browser via a
-# native messaging manifest in your home directory. No root access is needed.
+# it, and registers host/ldap_browser_host with each browser via a native
+# messaging manifest in your home directory. No root access is needed.
 set -euo pipefail
 
 NAME="ldap_browser_host"
-# ID of the unpacked extension, fixed by the "key" in extension/manifest.json.
+# Chrome: ID of the unpacked extension, fixed by the "key" in
+# platforms/chrome/manifest.json.
 EXT_IDS=("nafnjcbgakncgbjkadbdonfdpkhcjddf")
+# Firefox: the add-on ID in platforms/firefox/manifest.json.
+FIREFOX_ID="ldap-browser@ericwb.github.io"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOST_DIR="$ROOT/host"
 VENV="$HOST_DIR/.venv"
@@ -33,23 +36,26 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Each Chromium-based browser reads native messaging manifests from its own
-# per-user directory: <browser config dir>/NativeMessagingHosts.
+# per-user directory, <browser config dir>/NativeMessagingHosts; Firefox (all
+# editions) reads one shared directory.
 case "$(uname -s)" in
   Darwin)
     BASE="$HOME/Library/Application Support"
     BROWSERS=("Google/Chrome" "Google/Chrome Beta" "Google/Chrome Canary" "Chromium"
-              "Microsoft Edge" "BraveSoftware/Brave-Browser" "Vivaldi") ;;
+              "Microsoft Edge" "BraveSoftware/Brave-Browser" "Vivaldi")
+    FIREFOX_DIR="$HOME/Library/Application Support/Mozilla/NativeMessagingHosts" ;;
   Linux)
     BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
     BROWSERS=("google-chrome" "google-chrome-beta" "google-chrome-unstable" "chromium"
-              "microsoft-edge" "BraveSoftware/Brave-Browser" "vivaldi") ;;
+              "microsoft-edge" "BraveSoftware/Brave-Browser" "vivaldi")
+    FIREFOX_DIR="$HOME/.mozilla/native-messaging-hosts" ;;
   *) echo "Unsupported OS: $(uname -s). On Windows run install.ps1." >&2; exit 1 ;;
 esac
 
 if [[ $UNINSTALL == 1 ]]; then
-  for b in "${BROWSERS[@]}"; do
-    m="$BASE/$b/NativeMessagingHosts/$NAME.json"
-    [[ -f "$m" ]] && rm -f "$m" && echo "Removed $m"
+  for m in "$FIREFOX_DIR/$NAME.json" "${BROWSERS[@]/#/$BASE/}"; do
+    [[ "$m" == *.json ]] || m="$m/NativeMessagingHosts/$NAME.json"
+    if [[ -f "$m" ]]; then rm -f "$m" && echo "Removed $m"; fi
   done
   rm -f "$LAUNCHER"
   rm -rf "$VENV"
@@ -57,13 +63,13 @@ if [[ $UNINSTALL == 1 ]]; then
   exit 0
 fi
 
-# Register with every browser that has a profile directory; if none do yet,
-# register with Chrome so it works once Chrome is first run.
-TARGETS=()
-for b in "${BROWSERS[@]}"; do
-  [[ -d "$BASE/$b" ]] && TARGETS+=("$BASE/$b/NativeMessagingHosts")
+# Always register with Firefox and Chrome (a manifest for a browser that isn't
+# installed is harmless, and it works once that browser is), plus every other
+# Chromium-based browser that has a profile directory.
+TARGETS=("$BASE/${BROWSERS[0]}/NativeMessagingHosts")
+for b in "${BROWSERS[@]:1}"; do
+  if [[ -d "$BASE/$b" ]]; then TARGETS+=("$BASE/$b/NativeMessagingHosts"); fi
 done
-[[ ${#TARGETS[@]} -gt 0 ]] || TARGETS=("$BASE/${BROWSERS[0]}/NativeMessagingHosts")
 
 # Oldest Python release that is still supported upstream (3.10 reached
 # end-of-life on 2026-10-01). Bump this as releases age out:
@@ -103,22 +109,33 @@ exec "$VENV/bin/python" -I "$HOST_DIR/ldap_browser_host.py" "\$@"
 SH
 chmod 755 "$LAUNCHER"
 
-for dir in "${TARGETS[@]}"; do
-  mkdir -p "$dir"
-  "$VENV/bin/python" - "$dir/$NAME.json" "$LAUNCHER" "${EXT_IDS[@]}" <<'PY'
+# write_manifest <file> <firefox|chrome>: the two browsers use the same
+# format except for how the allowed extensions are listed.
+write_manifest() {
+  mkdir -p "$(dirname "$1")"
+  "$VENV/bin/python" - "$1" "$2" "$LAUNCHER" "$FIREFOX_ID" "${EXT_IDS[@]}" <<'PY'
 import json, sys
-manifest, launcher, *ids = sys.argv[1:]
+manifest, kind, launcher, firefox_id, *chrome_ids = sys.argv[1:]
+data = {
+    "name": "ldap_browser_host",
+    "description": "LDAP Browser native helper",
+    "path": launcher,
+    "type": "stdio",
+}
+if kind == "firefox":
+    data["allowed_extensions"] = [firefox_id]
+else:
+    data["allowed_origins"] = ["chrome-extension://%s/" % i for i in dict.fromkeys(chrome_ids)]
 with open(manifest, "w") as f:
-    json.dump({
-        "name": "ldap_browser_host",
-        "description": "LDAP Browser native helper",
-        "path": launcher,
-        "type": "stdio",
-        "allowed_origins": ["chrome-extension://%s/" % i for i in dict.fromkeys(ids)],
-    }, f, indent=2)
+    json.dump(data, f, indent=2)
     f.write("\n")
 PY
-  echo "Registered $dir/$NAME.json"
+  echo "Registered $1"
+}
+
+write_manifest "$FIREFOX_DIR/$NAME.json" firefox
+for dir in "${TARGETS[@]}"; do
+  write_manifest "$dir/$NAME.json" chrome
 done
 
 # Smoke test: send a "hello" message through the launcher, passing the
@@ -134,12 +151,14 @@ assert reply["ok"], reply
 print("Helper OK: ldap3 %s on Python %s" % (reply["result"]["ldap3"], reply["result"]["python"]))
 PY
 
-echo "Allowed extension IDs: ${EXT_IDS[*]}"
+echo "Allowed extensions: Firefox $FIREFOX_ID; Chrome ${EXT_IDS[*]}"
 echo
-if [[ -f "$ROOT/extension/manifest.json" ]]; then
-  echo "Next: load the extension in Chrome:"
-  echo "  chrome://extensions → turn on Developer mode → Load unpacked → $ROOT/extension"
+if [[ -d "$ROOT/platforms" ]]; then
+  echo "Next: run scripts/build.sh, then load the extension:"
+  echo "  Chrome:  chrome://extensions → Developer mode → Load unpacked → $ROOT/build/chrome"
+  echo "  Firefox: about:debugging#/runtime/this-firefox → Load Temporary Add-on → $ROOT/build/firefox/manifest.json"
 else
-  echo "Next: unzip ldap-browser-<version>.zip from the same release and load it in Chrome:"
-  echo "  chrome://extensions → turn on Developer mode → Load unpacked → the unzipped folder"
+  echo "Next: install the extension from the same release:"
+  echo "  Chrome:  unzip ldap-browser-chrome-<version>.zip, then chrome://extensions → Developer mode → Load unpacked"
+  echo "  Firefox: open ldap-browser-firefox-<version>-signed.xpi (or the .xpi) in Firefox"
 fi
