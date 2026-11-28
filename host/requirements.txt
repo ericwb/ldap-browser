@@ -1,4 +1,9 @@
-ldap3==2.9.1
-pyasn1==0.6.5
-# MD4 for NTLM binds (removed from modern OpenSSL builds of hashlib)
-pycryptodome==4.6.0
+# Minimum versions, not pins, so the helper installs from internal package
+# mirrors that lag behind PyPI. CI tests both these floors
+# (.github/workflows/ci.yml, "minimum dependencies") and the latest releases.
+ldap3>=2.9.1
+pyasn1>=0.4.8
+# MD4 for NTLM binds (removed from modern OpenSSL builds of hashlib).
+# 3.17 is the oldest with binary wheels for every platform we support
+# (Windows x64 has them from 3.10.1, Apple Silicon only from 3.17).
+pycryptodome>=3.17
