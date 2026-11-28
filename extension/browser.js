@@ -195,6 +195,7 @@ function fillForm(p) {
   if (p.base !== undefined) f.base.value = p.base || "";
   if (p.name !== undefined) f.profileName.value = p.name;
   syncFormHints();
+  syncCertNote();
 }
 
 function syncFormHints() {
@@ -278,6 +279,115 @@ async function saveCurrentProfile() {
 }
 
 /* =====================================================================
+ * Certificate exceptions: certificates the user chose to trust although
+ * they failed verification, pinned by SHA-256 fingerprint per host:port.
+ * ===================================================================== */
+
+const sessionExceptions = new Map(); // endpoint -> sha256, "continue" without "always"
+
+function endpointOf(host, port, security) {
+  return `${(host || "").toLowerCase()}:${port || (security === "ldaps" ? 636 : 389)}`;
+}
+
+function formEndpoint() {
+  const v = formValues();
+  const t = parseTarget(v.host);
+  const security = t.security || v.security;
+  if (!t.host || security === "none") return null;
+  return endpointOf(t.host, v.port || t.port, security);
+}
+
+async function loadCertExceptions() {
+  const { certExceptions = {} } = await chrome.storage.local.get("certExceptions");
+  return certExceptions;
+}
+
+async function saveCertException(endpoint, cert) {
+  const all = await loadCertExceptions();
+  all[endpoint] = { sha256: cert.sha256, subject: cert.subject || "", saved: new Date().toISOString() };
+  await chrome.storage.local.set({ certExceptions: all });
+}
+
+async function forgetCertException(endpoint) {
+  const all = await loadCertExceptions();
+  delete all[endpoint];
+  sessionExceptions.delete(endpoint);
+  await chrome.storage.local.set({ certExceptions: all });
+}
+
+async function syncCertNote() {
+  const endpoint = formEndpoint();
+  const saved = endpoint && (await loadCertExceptions())[endpoint];
+  const note = $("#cert-exception-note");
+  note.hidden = !saved;
+  if (saved) {
+    $("#cert-exception-text").textContent =
+      `You trust a certificate for ${endpoint} that failed verification (SHA-256 ${shortFingerprint(saved.sha256)}).`;
+    note.dataset.endpoint = endpoint;
+  }
+}
+
+function shortFingerprint(fp) {
+  const parts = (fp || "").split(":");
+  return parts.length > 8 ? `${parts.slice(0, 4).join(":")}…${parts.slice(-4).join(":")}` : fp;
+}
+
+function certRows(cert) {
+  const rows = [];
+  // Long hex values may wrap only between byte pairs; <wbr> adds no text, so copying stays exact.
+  const hex = (v) => v.split(":").flatMap((p, i) => (i ? [":", el("wbr"), p] : [p]));
+  const row = (k, v, cls) =>
+    v && rows.push(el("tr", {}, el("th", { text: k }), el("td", { class: cls }, cls === "fp" ? hex(v) : v)));
+  if (cert.parseError) row("Note", cert.parseError);
+  row("Issued to", cert.subject);
+  row("Issued by", cert.selfSigned ? `${cert.issuer} (self-signed)` : cert.issuer);
+  row("Alternative names", (cert.altNames || []).join(", "));
+  row("Valid from", cert.notBefore && `${cert.notBefore}${cert.notYetValid ? " — not valid yet" : ""}`,
+    cert.notYetValid ? "bad" : "");
+  row("Valid until", cert.notAfter && `${cert.notAfter}${cert.expired ? " — expired" : ""}`, cert.expired ? "bad" : "");
+  row("Serial number", cert.serial, "fp");
+  row("SHA-256 fingerprint", cert.sha256, "fp");
+  row("SHA-1 fingerprint", cert.sha1, "fp");
+  return rows;
+}
+
+function saveCertificate(cert, endpoint) {
+  download(`${safeFileName(endpoint.replace(/:/g, "_"))}.pem`, cert.pem, "application/x-pem-file");
+}
+
+/**
+ * Show an untrusted certificate. Resolves to { remember } if the user chose
+ * to continue, or null. `trustedBefore` is the fingerprint previously trusted
+ * for this server, if any, so a changed certificate is called out.
+ */
+function askAboutCertificate(data, trustedBefore) {
+  const dlg = $("#cert-dialog");
+  const cert = data.certificate;
+  $("#cert-title").textContent = `The certificate of ${data.endpoint} isn't trusted`;
+  $("#cert-reason").textContent = data.reason;
+  const changed = trustedBefore && trustedBefore !== cert.sha256;
+  $("#cert-changed").hidden = !changed;
+  $("#cert-changed").textContent = changed
+    ? `This is not the certificate you trusted for this server before (SHA-256 ${shortFingerprint(trustedBefore)}). ` +
+      "It may have been renewed, or someone may be intercepting the connection."
+    : "";
+  $("#cert-body").replaceChildren(...certRows(cert));
+  $("#cert-remember").checked = false;
+  $("#cert-remember-text").textContent = `Always trust this certificate for ${data.endpoint}`;
+  $("#cert-save").onclick = () => saveCertificate(cert, data.endpoint);
+  dlg.returnValue = "";
+  return new Promise((resolve) => {
+    dlg.addEventListener(
+      "close",
+      () => resolve(dlg.returnValue === "continue" ? { remember: $("#cert-remember").checked } : null),
+      { once: true },
+    );
+    dlg.showModal();
+    $("#cert-cancel").focus();
+  });
+}
+
+/* =====================================================================
  * Connecting
  * ===================================================================== */
 
@@ -320,8 +430,34 @@ async function connect(ev) {
         showError("#connect-error", err);
       }
     };
-    const info = await state.host.request("connect", req);
+    const endpoint = endpointOf(req.host, req.port, req.security);
+    const saved = (await loadCertExceptions())[endpoint];
+    const trustedBefore = sessionExceptions.get(endpoint) || (saved && saved.sha256);
+    if (req.security !== "none" && req.verifyCert && trustedBefore) req.trustCert = trustedBefore;
+    let info;
+    for (;;) {
+      try {
+        info = await state.host.request("connect", req);
+        break;
+      } catch (err) {
+        if (err.code !== "untrusted_cert") throw err;
+        btn.textContent = "Waiting for you…";
+        const choice = await askAboutCertificate(err.data, trustedBefore);
+        if (!choice) throw new Error(`Not connected: the certificate of ${err.data.endpoint} isn't trusted.`);
+        const cert = err.data.certificate;
+        if (choice.remember) await saveCertException(endpoint, cert);
+        // Trusting a new certificate for this tab only: a different one saved
+        // earlier is out of date, so drop it.
+        else if (saved && saved.sha256 !== cert.sha256) await forgetCertException(endpoint);
+        sessionExceptions.set(endpoint, cert.sha256);
+        // Retry pinned to exactly the certificate the user looked at. If the
+        // server now presents yet another one, the dialog appears again.
+        req.trustCert = cert.sha256;
+        btn.textContent = "Connecting…";
+      }
+    }
     $("#connect-form").password.value = "";
+    syncCertNote();
     onConnected(info, base);
   } catch (err) {
     if (err instanceof HostMissingError) {
@@ -352,8 +488,21 @@ function onConnected(info, base) {
   $("#status-server").textContent = info.server;
   $("#status-vendor").textContent = info.isActiveDirectory ? "Active Directory" : info.vendor || "LDAP";
   const tlsChip = $("#status-tls");
-  tlsChip.textContent = info.tls ? "🔒 TLS" : "Not encrypted";
-  tlsChip.className = info.tls ? "chip tls" : "chip insecure";
+  const trust = info.certificate && info.certificate.trust;
+  if (!info.tls) {
+    tlsChip.textContent = "Not encrypted";
+    tlsChip.className = "chip insecure";
+  } else if (trust === "exception") {
+    tlsChip.textContent = "⚠ TLS · certificate exception";
+    tlsChip.className = "chip exception";
+  } else if (trust === "unverified") {
+    tlsChip.textContent = "⚠ TLS · not verified";
+    tlsChip.className = "chip exception";
+  } else {
+    tlsChip.textContent = "🔒 TLS";
+    tlsChip.className = "chip tls";
+  }
+  tlsChip.title = info.certificate ? `${info.certificate.subject || ""}\nSHA-256 ${info.certificate.sha256}` : "";
   $("#status-who").textContent = info.whoami ? `as ${info.whoami.replace(/^(dn|u):/, "")}` : "";
   document.title = `${info.server} — LDAP Browser`;
 
@@ -890,7 +1039,8 @@ function renderServer() {
     ["Directory", info.isActiveDirectory ? "Microsoft Active Directory" : info.vendor || "Unknown"],
     ["Version", pick("vendorVersion")[0]],
     ["Bound as", info.whoami ? info.whoami.replace(/^(dn|u):/, "") : "anonymous"],
-    ["Encryption", info.tls ? "TLS" : "None"],
+    ["Encryption", !info.tls ? "None" : { exception: "TLS (certificate exception)", unverified: "TLS (certificate not verified)" }[
+      info.certificate && info.certificate.trust] || "TLS"],
     ["DNS host name", pick("dnsHostName")[0]],
     ["Domain functional level", pick("domainFunctionality")[0] && (levels[pick("domainFunctionality")[0]] || pick("domainFunctionality")[0])],
     ["Forest functional level", pick("forestFunctionality")[0] && (levels[pick("forestFunctionality")[0]] || pick("forestFunctionality")[0])],
@@ -904,6 +1054,15 @@ function renderServer() {
   $("#server-summary").replaceChildren(
     ...stats.map(([k, v]) => el("div", { class: "stat" }, el("div", { class: "k", text: k }), el("div", { class: "v", text: String(v) }))),
   );
+  const cert = info.certificate;
+  $("#server-cert").hidden = !cert;
+  if (cert) {
+    const label = { verified: "Verified", exception: "Trusted by you (exception)", unverified: "Not verified" };
+    $("#server-cert-trust").textContent = label[cert.trust] || cert.trust;
+    $("#server-cert-trust").className = cert.trust === "verified" ? "chip tls" : "chip exception";
+    $("#server-cert-body").replaceChildren(...certRows(cert));
+    $("#btn-save-server-cert").onclick = () => saveCertificate(cert, info.server);
+  }
   const rows = Object.keys(dse)
     .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
     .map((k) => renderAttrRow({ name: k, operational: false, values: dse[k].map((v) => ({ v })) }));
@@ -1072,6 +1231,13 @@ function init() {
   const f = $("#connect-form");
   f.addEventListener("submit", connect);
   f.security.addEventListener("change", syncFormHints);
+  for (const name of ["host", "port", "security"]) f[name].addEventListener("input", syncCertNote);
+  f.security.addEventListener("change", syncCertNote);
+  $("#btn-forget-cert").addEventListener("click", async () => {
+    await forgetCertException($("#cert-exception-note").dataset.endpoint);
+    toast("Certificate exception removed");
+    syncCertNote();
+  });
   f.auth.addEventListener("change", syncFormHints);
   f.host.addEventListener("change", () => {
     const t = parseTarget(f.host.value);

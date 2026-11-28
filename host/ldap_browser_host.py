@@ -14,7 +14,9 @@ entries and runs searches. It never modifies the directory.
 """
 
 import base64
+import hashlib
 import json
+import re
 import ssl
 import struct
 import sys
@@ -396,7 +398,208 @@ def _as_list(values):
 
 
 class HostError(Exception):
-    pass
+    """An error reported to the extension. `data` adds fields to the reply."""
+
+    def __init__(self, message, data=None):
+        super().__init__(message)
+        self.data = data or {}
+
+
+# ---------------------------------------------------------------------------
+# X.509 certificates, for showing an untrusted server certificate to the
+# user. Python's ssl module only decodes certificates it has verified, and
+# the helper doesn't depend on `cryptography`, so this reads the few fields
+# we display straight from the DER encoding.
+# ---------------------------------------------------------------------------
+
+_NAME_ATTRS = {
+    "2.5.4.3": "CN",
+    "2.5.4.4": "SN",
+    "2.5.4.5": "serialNumber",
+    "2.5.4.6": "C",
+    "2.5.4.7": "L",
+    "2.5.4.8": "ST",
+    "2.5.4.9": "street",
+    "2.5.4.10": "O",
+    "2.5.4.11": "OU",
+    "2.5.4.12": "title",
+    "2.5.4.42": "GN",
+    "0.9.2342.19200300.100.1.1": "UID",
+    "0.9.2342.19200300.100.1.25": "DC",
+    "1.2.840.113549.1.9.1": "emailAddress",
+}
+_SAN_OID = "2.5.29.17"
+
+
+def _der(data, pos=0):
+    """Read one DER element at `pos`: (tag, contents, position after it)."""
+    tag = data[pos]
+    pos += 1
+    if tag & 0x1F == 0x1F:  # high tag number form
+        while data[pos] & 0x80:
+            pos += 1
+        pos += 1
+    length = data[pos]
+    pos += 1
+    if length & 0x80:
+        n = length & 0x7F
+        if not 0 < n <= 4:
+            raise ValueError("unsupported DER length")
+        length = int.from_bytes(data[pos:pos + n], "big")
+        pos += n
+    end = pos + length
+    if end > len(data):
+        raise ValueError("truncated DER")
+    return tag, data[pos:end], end
+
+
+def _der_items(data):
+    items, pos = [], 0
+    while pos < len(data):
+        tag, value, pos = _der(data, pos)
+        items.append((tag, value))
+    return items
+
+
+def _der_oid(value):
+    parts, n = [], 0
+    for b in value:
+        n = (n << 7) | (b & 0x7F)
+        if not b & 0x80:
+            parts.append(n)
+            n = 0
+    first = min(parts[0] // 40, 2)
+    return ".".join(str(x) for x in [first, parts[0] - 40 * first] + parts[1:])
+
+
+def _der_string(tag, value):
+    if tag == 0x1E:  # BMPString
+        return value.decode("utf-16-be", "replace")
+    if tag == 0x1C:  # UniversalString
+        return value.decode("utf-32-be", "replace")
+    if tag in (0x13, 0x14, 0x16, 0x1A):  # Printable, Teletex, IA5, Visible
+        return value.decode("latin-1")
+    return value.decode("utf-8", "replace")
+
+
+def _der_name(value):
+    """Name -> RFC 4514 style string, most specific component first."""
+    rdns = []
+    for _set_tag, rdn in _der_items(value):
+        parts = []
+        for _seq_tag, atv in _der_items(rdn):
+            (_, oid), (vtag, val) = _der_items(atv)[:2]
+            oid = _der_oid(oid)
+            parts.append("%s=%s" % (_NAME_ATTRS.get(oid, oid), _der_string(vtag, val)))
+        rdns.append("+".join(parts))
+    return ", ".join(reversed(rdns))
+
+
+def _der_time(tag, value):
+    text = value.decode("ascii")
+    if tag == 0x17:  # UTCTime: two-digit year, 1950-2049
+        year = int(text[:2])
+        text = str(year + (2000 if year < 50 else 1900)) + text[2:]
+    text = text.rstrip("Z")
+    fmt = "%Y%m%d%H%M%S" if len(text) >= 14 else "%Y%m%d%H%M"
+    return datetime.strptime(text[:14], fmt).replace(tzinfo=timezone.utc)
+
+
+def _der_alt_names(value):
+    names = []
+    for tag, val in _der_items(value):
+        kind = tag & 0x1F
+        if kind == 2:
+            names.append("DNS:" + val.decode("latin-1"))
+        elif kind == 7:
+            import ipaddress
+
+            names.append("IP:" + str(ipaddress.ip_address(val)))
+        elif kind == 1:
+            names.append("email:" + val.decode("latin-1"))
+        elif kind == 6:
+            names.append("URI:" + val.decode("latin-1"))
+    return names
+
+
+def fingerprint(der, algorithm="sha256"):
+    return ":".join("%02X" % b for b in hashlib.new(algorithm, der).digest())
+
+
+def _normalize_fingerprint(value):
+    return re.sub(r"[^0-9a-f]", "", (value or "").lower())
+
+
+def parse_certificate(der, now=None):
+    """Describe a DER certificate for display. Never raises on odd input."""
+    now = now or datetime.now(timezone.utc)
+    info = {
+        "sha256": fingerprint(der, "sha256"),
+        "sha1": fingerprint(der, "sha1"),
+        "pem": ssl.DER_cert_to_PEM_cert(der),
+    }
+    try:
+        _, cert, _ = _der(der)
+        tbs = _der_items(_der_items(cert)[0][1])
+        i = 1 if tbs[0][0] == 0xA0 else 0  # optional explicit version
+        serial, issuer, validity, subject = tbs[i][1], tbs[i + 2][1], tbs[i + 3][1], tbs[i + 4][1]
+        (t1, v1), (t2, v2) = _der_items(validity)[:2]
+        not_before, not_after = _der_time(t1, v1), _der_time(t2, v2)
+        info.update(
+            subject=_der_name(subject),
+            issuer=_der_name(issuer),
+            selfSigned=subject == issuer,
+            serial=":".join("%02X" % b for b in serial.lstrip(b"\0") or b"\0"),
+            notBefore=not_before.strftime("%Y-%m-%d %H:%M:%S UTC"),
+            notAfter=not_after.strftime("%Y-%m-%d %H:%M:%S UTC"),
+            expired=now > not_after,
+            notYetValid=now < not_before,
+            altNames=[],
+        )
+        for tag, exts in tbs[i + 6:]:
+            if tag != 0xA3:
+                continue
+            for _, ext in _der_items(_der_items(exts)[0][1]):
+                parts = _der_items(ext)
+                if _der_oid(parts[0][1]) == _SAN_OID:
+                    info["altNames"] = _der_alt_names(_der_items(parts[-1][1])[0][1])
+    except (ValueError, IndexError, UnicodeDecodeError) as exc:
+        info["parseError"] = "Couldn't read the certificate's details: %s" % exc
+    return info
+
+
+def certificate_failure(exc):
+    """Why TLS verification failed, or None if `exc` isn't a certificate error."""
+    text = str(exc)
+    if type(exc).__name__ == "LDAPCertificateError" or "doesn't match any name" in text:
+        return "The certificate isn't valid for this server name."
+    m = re.search(r"certificate verify failed: ([^(]+?)\s*(\(_ssl|$)", text)
+    if m:
+        reason = m.group(1).strip().rstrip(".")
+        return reason[:1].upper() + reason[1:] + "."
+    if "certificate verify failed" in text.lower() or "certificate_verify_failed" in text.lower():
+        return "The certificate couldn't be verified."
+    return None
+
+
+class UntrustedCertificate(HostError):
+    """The server's certificate failed verification; carries it for the user."""
+
+    def __init__(self, host, port, reason, certificate, detail):
+        message = (
+            "The certificate of %s:%d isn't trusted: %s\n\n"
+            "Give the issuing CA's PEM file under \"CA certificate file\", or review the "
+            "certificate and continue if you trust it.\n\nDetails: %s" % (host, port, reason, detail)
+        )
+        super().__init__(
+            message,
+            {
+                "code": "untrusted_cert",
+                "endpoint": "%s:%d" % (host, port),
+                "reason": reason,
+                "certificate": certificate,
+            },
+        )
 
 
 def explain_connect_error(exc, security, host, port):
@@ -451,6 +654,7 @@ class Session:
         self.conn = None
         self.server_info = None
         self.description = None
+        self.certificate = None
 
     # -- connection --------------------------------------------------------
 
@@ -465,29 +669,16 @@ class Session:
         port = int(req.get("port") or (636 if security == "ldaps" else 389))
         timeout = int(req.get("timeout") or 10)
 
-        tls = None
-        if security in ("ldaps", "starttls"):
-            verify = req.get("verifyCert", True)
-            tls = ldap3.Tls(
-                validate=ssl.CERT_REQUIRED if verify else ssl.CERT_NONE,
-                ca_certs_file=req.get("caFile") or None,
-                version=ssl.PROTOCOL_TLS_CLIENT,
-            )
-
-        server = ldap3.Server(
-            host,
-            port=port,
-            use_ssl=security == "ldaps",
-            tls=tls,
-            get_info=ldap3.ALL,
-            connect_timeout=timeout,
-        )
+        use_tls = security in ("ldaps", "starttls")
+        verify = use_tls and req.get("verifyCert", True) is not False
+        # SHA-256 fingerprint of a certificate the user chose to trust anyway.
+        trusted = _normalize_fingerprint(req.get("trustCert"))
+        ca_file = req.get("caFile") or None
 
         auth = req.get("auth", "simple")
         user = req.get("user") or None
         password = req.get("password") or None
         kwargs = dict(
-            server=server,
             receive_timeout=timeout,
             auto_range=True,
             check_names=False,
@@ -508,34 +699,104 @@ class Session:
         else:
             raise HostError("Unknown authentication method: %s" % auth)
 
-        conn = ldap3.Connection(**kwargs)
+        def open_connection(validate):
+            """Connect and finish the TLS handshake; nothing is sent to bind yet."""
+            tls = None
+            if use_tls:
+                tls = ldap3.Tls(validate=validate, ca_certs_file=ca_file, version=ssl.PROTOCOL_TLS_CLIENT)
+            server = ldap3.Server(
+                host, port=port, use_ssl=security == "ldaps", tls=tls, get_info=ldap3.ALL, connect_timeout=timeout
+            )
+            conn = ldap3.Connection(server=server, **kwargs)
+            try:
+                conn.open()
+                if conn.closed:
+                    raise HostError("Could not connect to %s:%d" % (host, port))
+                if security == "starttls" and not conn.start_tls():
+                    raise HostError(self._result_text(conn, "StartTLS failed"))
+            except (LDAPException, HostError):
+                self._close(conn)
+                raise
+            return conn
+
+        conn = None
+        cert_der = None
+        exception_used = False
         try:
-            conn.open()
-            if conn.closed:
-                raise HostError("Could not connect to %s:%d" % (host, port))
-            if security == "starttls" and not conn.start_tls():
-                raise HostError(self._result_text(conn, "StartTLS failed"))
+            if verify and trusted:
+                # The user trusts one specific certificate. Connect without CA
+                # checks, but only go on to bind (and send the password) if the
+                # server presents exactly that certificate.
+                conn = open_connection(ssl.CERT_NONE)
+                cert_der = self._peer_certificate(conn)
+                if cert_der and _normalize_fingerprint(fingerprint(cert_der)) == trusted:
+                    exception_used = True
+                else:
+                    # Changed (or now properly issued): verify it normally.
+                    self._close(conn)
+                    conn = cert_der = None
+            if conn is None:
+                try:
+                    conn = open_connection(ssl.CERT_REQUIRED if verify else ssl.CERT_NONE)
+                except LDAPException as exc:
+                    reason = certificate_failure(exc) if verify else None
+                    if not reason:
+                        raise
+                    self._raise_untrusted(open_connection, host, port, reason, exc)
+                cert_der = self._peer_certificate(conn) if use_tls else None
             if auth != "anonymous" and not conn.bind():
                 raise HostError(self._result_text(conn, "Bind failed"))
             if auth == "anonymous":
                 # Anonymous: refresh the schema/DSE info now that we're open.
-                server.get_info_from_server(conn)
+                conn.server.get_info_from_server(conn)
         except LDAPException as exc:
-            try:
-                conn.unbind()
-            except LDAPException:
-                pass
+            self._close(conn)
             raise HostError(explain_connect_error(exc, security, host, port)) from exc
         except HostError:
-            try:
-                conn.unbind()
-            except LDAPException:
-                pass
+            self._close(conn)
             raise
 
         self.conn = conn
         self.description = "%s:%d" % (host, port)
+        self.certificate = None
+        if cert_der:
+            self.certificate = parse_certificate(cert_der)
+            # "verified": checked against the trusted CAs; "exception": the
+            # user accepted this exact certificate; "unverified": checking off.
+            self.certificate["trust"] = "exception" if exception_used else "verified" if verify else "unverified"
         return self.root_dse()
+
+    @staticmethod
+    def _close(conn):
+        if conn is None:
+            return
+        try:
+            conn.unbind()
+        except (LDAPException, OSError):
+            pass
+
+    @staticmethod
+    def _peer_certificate(conn):
+        sock = getattr(conn, "socket", None)
+        try:
+            return sock.getpeercert(binary_form=True) if isinstance(sock, ssl.SSLSocket) else None
+        except (OSError, ValueError):
+            return None
+
+    def _raise_untrusted(self, open_connection, host, port, reason, exc):
+        """Fetch the rejected certificate (without binding) and report it."""
+        detail = "%s: %s" % (type(exc).__name__, exc)
+        probe = None
+        try:
+            probe = open_connection(ssl.CERT_NONE)
+            der = self._peer_certificate(probe)
+        except (LDAPException, HostError):
+            der = None
+        finally:
+            self._close(probe)
+        if not der:
+            raise exc
+        raise UntrustedCertificate(host, port, reason, parse_certificate(der), detail) from exc
 
     def disconnect(self):
         if self.conn is not None:
@@ -618,6 +879,7 @@ class Session:
             "roots": roots,
             "whoami": whoami or None,
             "tls": bool(conn.tls_started or conn.server.ssl),
+            "certificate": self.certificate,
             "rootDSE": attrs,
         }
 
@@ -912,7 +1174,7 @@ def main(stdin=None, stdout=None):
             result = handle(session, msg)
             write_message(stdout, {"id": mid, "ok": True, "result": result})
         except HostError as exc:
-            write_message(stdout, {"id": mid, "ok": False, "error": str(exc)})
+            write_message(stdout, {**exc.data, "id": mid, "ok": False, "error": str(exc)})
         except LDAPException as exc:
             write_message(stdout, {"id": mid, "ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
         except Exception as exc:  # keep the host alive on unexpected errors

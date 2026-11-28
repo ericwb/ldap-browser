@@ -166,6 +166,144 @@ def test_ldaps_untrusted_cert_fails_then_works_unverified(slapd):
         connect(slapd, port=slapd["tls_port"], security="ldaps", host="localhost")
     s, info = connect(slapd, port=slapd["tls_port"], security="ldaps", host="localhost", verifyCert=False)
     assert info["tls"] is True
+    assert info["certificate"]["trust"] == "unverified"
+
+
+# ------------------------------------------------- untrusted certificates
+
+
+def ldaps(slapd, **kw):
+    return connect(slapd, port=slapd["tls_port"], security="ldaps", host="localhost", **kw)
+
+
+def openssl_fingerprint(cert_file):
+    out = subprocess.run(
+        ["openssl", "x509", "-noout", "-fingerprint", "-sha256", "-in", cert_file],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    return out.strip().split("=", 1)[1]
+
+
+def test_untrusted_cert_is_reported_with_its_details(slapd):
+    with pytest.raises(h.UntrustedCertificate) as caught:
+        ldaps(slapd)
+    data = caught.value.data
+    assert data["code"] == "untrusted_cert"
+    assert data["endpoint"] == "localhost:%d" % slapd["tls_port"]
+    assert data["reason"] == "Self-signed certificate."
+    cert = data["certificate"]
+    assert cert["sha256"] == openssl_fingerprint(slapd["ca"])
+    assert cert["subject"] == cert["issuer"] == "CN=localhost"
+    assert cert["selfSigned"] is True and cert["expired"] is False
+    assert cert["altNames"] == ["DNS:localhost", "IP:127.0.0.1"]
+    assert cert["pem"].strip() == Path(slapd["ca"]).read_text().strip()
+
+
+def test_trusted_exception_connects_and_is_labelled(slapd):
+    fp = openssl_fingerprint(slapd["ca"])
+    for given in (fp, fp.replace(":", "").lower()):  # any formatting of the fingerprint
+        s, info = ldaps(slapd, trustCert=given)
+        assert info["tls"] is True and info["whoami"] == "dn:" + slapd["admin"]
+        assert info["certificate"]["trust"] == "exception"
+        assert info["certificate"]["sha256"] == fp
+        s.disconnect()
+
+
+def test_exception_for_another_certificate_never_binds(slapd, monkeypatch):
+    """A different certificate than the one trusted must not get the password."""
+    import ldap3
+
+    binds = []
+    real_bind = ldap3.Connection.bind
+    monkeypatch.setattr(ldap3.Connection, "bind", lambda self, *a, **k: binds.append(self) or real_bind(self, *a, **k))
+    with pytest.raises(h.UntrustedCertificate) as caught:
+        ldaps(slapd, trustCert="00" * 32)
+    assert binds == []
+    assert caught.value.data["certificate"]["sha256"] == openssl_fingerprint(slapd["ca"])
+
+
+def test_exception_is_ignored_once_the_certificate_verifies(slapd):
+    s, info = ldaps(slapd, trustCert="00" * 32, caFile=slapd["ca"])
+    assert info["certificate"]["trust"] == "verified"
+
+
+def test_name_mismatch_is_an_untrusted_certificate(slapd):
+    # ldap3 never matches IP addresses against the certificate, so connecting
+    # by IP is a name mismatch even with the right CA.
+    with pytest.raises(h.UntrustedCertificate) as caught:
+        connect(slapd, port=slapd["tls_port"], security="ldaps", host="127.0.0.1", caFile=slapd["ca"])
+    assert "isn't valid for this server name" in caught.value.data["reason"]
+    s, info = connect(slapd, port=slapd["tls_port"], security="ldaps", host="127.0.0.1", caFile=slapd["ca"],
+                      trustCert=caught.value.data["certificate"]["sha256"])
+    assert info["certificate"]["trust"] == "exception"
+
+
+def test_starttls_untrusted_cert_and_exception(slapd):
+    if not slapd["starttls"]:
+        pytest.skip("this slapd build has no usable TLS (e.g. Apple's Keychain-only slapd)")
+    with pytest.raises(h.UntrustedCertificate) as caught:
+        connect(slapd, security="starttls", host="localhost")
+    fp = caught.value.data["certificate"]["sha256"]
+    assert fp == openssl_fingerprint(slapd["ca"])
+    s, info = connect(slapd, security="starttls", host="localhost", trustCert=fp)
+    assert info["certificate"]["trust"] == "exception"
+
+
+def test_untrusted_cert_reply_on_the_wire(slapd):
+    inp = io.BytesIO(frame({"id": 7, "op": "connect", "host": "localhost", "port": slapd["tls_port"],
+                            "security": "ldaps", "auth": "anonymous"}))
+    out = io.BytesIO()
+    h.main(inp, out)
+    (reply,) = unframe_all(out.getvalue())
+    assert reply["id"] == 7 and reply["ok"] is False
+    assert reply["code"] == "untrusted_cert" and "isn't trusted" in reply["error"]
+    assert reply["certificate"]["subject"] == "CN=localhost"
+
+
+def test_parse_certificate_matches_python_decoder(tmp_path):
+    """Check the DER reader against CPython's own certificate decoder."""
+    import ssl
+
+    cert, key = tmp_path / "c.pem", tmp_path / "k.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-utf8", "-newkey", "rsa:2048", "-nodes", "-days", "30",
+         "-subj", "/C=US/ST=Ohio/O=Ex\u00e4mple Corp/OU=IT/CN=dc01.corp.example",
+         "-addext", "subjectAltName=DNS:dc01.corp.example,DNS:*.corp.example,IP:10.0.0.5,IP:fd00::1,email:a@b.c",
+         "-keyout", str(key), "-out", str(cert)],
+        check=True, capture_output=True,
+    )
+    der = ssl.PEM_cert_to_DER_cert(cert.read_text())
+    info = h.parse_certificate(der)
+    ref = ssl._ssl._test_decode_cert(str(cert))
+    names = [f"{k}={v}" for rdn in reversed(ref["subject"]) for k, v in rdn]
+    short = {"countryName": "C", "stateOrProvinceName": "ST", "organizationName": "O",
+             "organizationalUnitName": "OU", "commonName": "CN"}
+    expected = ", ".join(f"{short[k.split('=')[0]]}={k.split('=', 1)[1]}" for k in names)
+    assert info["subject"] == expected == "CN=dc01.corp.example, OU=IT, O=Ex\u00e4mple Corp, ST=Ohio, C=US"
+    assert int(info["serial"].replace(":", ""), 16) == int(ref["serialNumber"], 16)
+    assert info["altNames"] == ["DNS:dc01.corp.example", "DNS:*.corp.example", "IP:10.0.0.5", "IP:fd00::1",
+                                "email:a@b.c"]
+    from datetime import datetime, timezone
+
+    def ref_time(t):
+        return datetime.fromtimestamp(ssl.cert_time_to_seconds(t), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    assert info["notBefore"] == ref_time(ref["notBefore"]) and info["notAfter"] == ref_time(ref["notAfter"])
+    assert info["selfSigned"] is True
+    assert info["sha256"] == openssl_fingerprint(str(cert))
+
+
+def test_parse_certificate_expiry_and_garbage():
+    from datetime import datetime, timezone
+
+    raw = (Path(__file__).parent / "conftest.py")  # any non-certificate bytes
+    info = h.parse_certificate(raw.read_bytes()[:200])
+    assert "parseError" in info and info["sha256"].count(":") == 31
+    assert h.certificate_failure(Exception("x certificate verify failed: certificate has expired (_ssl.c:1)")) == \
+        "Certificate has expired."
+    assert h.certificate_failure(Exception("connection refused")) is None
+    assert datetime(2049, 12, 31, tzinfo=timezone.utc) == h._der_time(0x17, b"491231000000Z")
+    assert datetime(1950, 1, 1, tzinfo=timezone.utc) == h._der_time(0x17, b"500101000000Z")
 
 
 def test_starttls(slapd):

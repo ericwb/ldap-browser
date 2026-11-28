@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LDAP Browser</title>
-  <link rel="icon" href="icons/icon.svg">
+  <link rel="icon" href="icons/icon-32.png">
   <link rel="stylesheet" href="browser.css">
   <script type="module" src="browser.js"></script>
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><img src="icons/icon.svg" alt=""><span>LDAP Browser</span></div>
+    <div class="brand"><img src="icons/icon-48.png" alt=""><span>LDAP Browser</span></div>
     <div id="status" class="status" hidden>
       <span class="dot"></span>
       <span id="status-server"></span>
@@ -63,6 +63,11 @@
             <input type="checkbox" name="verifyCert" checked>
             Verify the server certificate
           </label>
+
+          <div class="span3 cert-note" id="cert-exception-note" hidden>
+            <span id="cert-exception-text"></span>
+            <button type="button" class="link" id="btn-forget-cert">Forget</button>
+          </div>
 
           <label class="span3" id="ca-wrap">CA certificate file <span class="muted">(optional, PEM path on this computer)</span>
             <input name="caFile" placeholder="/path/to/corp-root-ca.pem">
@@ -194,6 +199,11 @@
       <!-- server -->
       <div class="tab-panel" data-panel="server" hidden>
         <div class="server-summary" id="server-summary"></div>
+        <div id="server-cert" hidden>
+          <h3>TLS certificate <span class="chip" id="server-cert-trust"></span></h3>
+          <table class="cert-table"><tbody id="server-cert-body"></tbody></table>
+          <div class="actions"><button type="button" id="btn-save-server-cert">Save certificate…</button></div>
+        </div>
         <h3>Root DSE</h3>
         <table class="attrs"><tbody id="rootdse-body"></tbody></table>
       </div>
@@ -215,6 +225,27 @@
       </div>
     </section>
   </main>
+
+  <dialog id="cert-dialog" class="cert-dialog" aria-labelledby="cert-title">
+    <form method="dialog">
+      <h2 id="cert-title">The server's certificate isn't trusted</h2>
+      <p class="cert-reason" id="cert-reason"></p>
+      <div id="cert-changed" class="banner error" hidden></div>
+      <p class="muted small">
+        Anyone who can intercept the connection could present a certificate like this one to capture your
+        password. Only continue if you can confirm this certificate, ideally by checking its fingerprint with the
+        server's administrator.
+      </p>
+      <table class="cert-table"><tbody id="cert-body"></tbody></table>
+      <label class="check"><input type="checkbox" id="cert-remember"> <span id="cert-remember-text"></span></label>
+      <div class="actions">
+        <button type="button" id="cert-save">Save certificate…</button>
+        <span class="spacer"></span>
+        <button value="cancel" id="cert-cancel" autofocus>Cancel</button>
+        <button value="continue" id="cert-continue" class="danger">Trust and continue</button>
+      </div>
+    </form>
+  </dialog>
 
   <div id="toast" class="toast" hidden></div>
 </body>

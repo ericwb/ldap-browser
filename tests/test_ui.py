@@ -299,3 +299,94 @@ def test_helper_missing_banner(page, error, detail):
     page.wait_for_selector("#host-missing:not([hidden])")
     assert detail in page.text_content("#host-missing-detail")
     assert page.errors == []
+
+
+def _fill_ldaps(page, slapd):
+    page.fill("input[name=host]", "localhost")
+    page.fill("input[name=port]", str(slapd["tls_port"]))
+    page.select_option("select[name=security]", "ldaps")
+    page.fill("input[name=user]", slapd["admin"])
+    page.fill("input[name=password]", slapd["password"])
+
+
+def test_untrusted_certificate_dialog(page, slapd):
+    endpoint = f"localhost:{slapd['tls_port']}"
+    _fill_ldaps(page, slapd)
+
+    # Cancel: not connected, nothing remembered.
+    page.click("#btn-connect")
+    page.wait_for_selector("#cert-dialog[open]")
+    assert page.text_content("#cert-title") == f"The certificate of {endpoint} isn't trusted"
+    assert page.text_content("#cert-reason") == "Self-signed certificate."
+    body = page.text_content("#cert-body")
+    assert "CN=localhost (self-signed)" in body and "DNS:localhost, IP:127.0.0.1" in body
+    fp = page.text_content("#cert-body tr:has(th:text('SHA-256 fingerprint')) td")
+    assert fp.count(":") == 31
+    assert page.locator("#cert-changed").is_hidden()
+    shot(page, "cert-1-dialog")
+    page.click("#cert-cancel")
+    page.wait_for_selector("#connect-error:not([hidden])")
+    assert "isn't trusted" in page.text_content("#connect-error")
+    assert page.locator("#view-browse").is_hidden()
+
+    # Continue and remember: connected, flagged as an exception.
+    page.fill("input[name=password]", slapd["password"])
+    page.click("#btn-connect")
+    page.wait_for_selector("#cert-dialog[open]")
+    page.check("#cert-remember")
+    page.click("#cert-continue")
+    page.wait_for_selector("#view-browse:not([hidden])")
+    assert "certificate exception" in page.text_content("#status-tls")
+    page.click(".tabs button[data-tab=server]")
+    assert page.text_content("#server-cert-trust") == "Trusted by you (exception)"
+    assert fp in page.text_content("#server-cert-body")
+    shot(page, "cert-2-server-tab")
+    stored = page.evaluate("chrome.storage.local.get('certExceptions')")["certExceptions"]
+    assert stored[endpoint]["sha256"] == fp
+
+    # Next time the saved exception is used without asking, and can be forgotten.
+    page.click("#btn-disconnect")
+    page.wait_for_selector("#view-connect:not([hidden])")
+    page.wait_for_selector("#cert-exception-note:not([hidden])")
+    assert endpoint in page.text_content("#cert-exception-text")
+    page.fill("input[name=password]", slapd["password"])
+    page.click("#btn-connect")
+    page.wait_for_selector("#view-browse:not([hidden])")
+    assert page.locator("#cert-dialog").get_attribute("open") is None
+    page.click("#btn-disconnect")
+    page.wait_for_selector("#cert-exception-note:not([hidden])")
+    page.click("#btn-forget-cert")
+    page.wait_for_selector("#cert-exception-note", state="hidden")
+    assert page.evaluate("chrome.storage.local.get('certExceptions')")["certExceptions"] == {}
+    assert page.errors == []
+
+
+def test_changed_certificate_is_called_out(page, slapd):
+    endpoint = f"localhost:{slapd['tls_port']}"
+    old = ":".join(["AB"] * 32)
+    page.evaluate(
+        "([k, fp]) => chrome.storage.local.set({certExceptions: {[k]: {sha256: fp, subject: 'CN=old'}}})",
+        [endpoint, old],
+    )
+    _fill_ldaps(page, slapd)
+    page.click("#btn-connect")
+    page.wait_for_selector("#cert-dialog[open]")
+    assert page.locator("#cert-changed").is_visible()
+    assert "not the certificate you trusted" in page.text_content("#cert-changed")
+    shot(page, "cert-3-changed")
+    # Continue for this tab only: the stale saved exception is dropped.
+    page.click("#cert-continue")
+    page.wait_for_selector("#view-browse:not([hidden])")
+    assert endpoint not in page.evaluate("chrome.storage.local.get('certExceptions')")["certExceptions"]
+    assert page.errors == []
+
+
+def test_verified_certificate_has_no_dialog(page, slapd):
+    _fill_ldaps(page, slapd)
+    page.fill("input[name=caFile]", slapd["ca"])
+    page.click("#btn-connect")
+    page.wait_for_selector("#view-browse:not([hidden])")
+    assert page.text_content("#status-tls") == "🔒 TLS"
+    page.click(".tabs button[data-tab=server]")
+    assert page.text_content("#server-cert-trust") == "Verified"
+    assert page.errors == []

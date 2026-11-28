@@ -112,3 +112,29 @@ def test_helper_for_other_extension_is_forbidden(tmp_path):
             assert f"--extension-id {EXT_ID}" in page.text_content("#host-missing-detail")
         finally:
             ctx.close()
+
+
+def test_untrusted_certificate_dialog_through_chrome(tmp_path, slapd):
+    """The certificate details survive Chrome's native messaging, and
+    "Trust and continue" connects through the pinned exception."""
+    profile = tmp_path / "profile"
+    _register_helper(profile, EXT_ID)
+    with pw.sync_playwright() as p:
+        ctx = _launch(p, profile)
+        try:
+            _extension_id(ctx)
+            page = ctx.new_page()
+            page.goto(f"chrome-extension://{EXT_ID}/browser.html")
+            page.fill("input[name=host]", "localhost")
+            page.fill("input[name=port]", str(slapd["tls_port"]))
+            page.select_option("select[name=security]", "ldaps")
+            page.fill("input[name=user]", slapd["admin"])
+            page.fill("input[name=password]", slapd["password"])
+            page.click("#btn-connect")
+            page.wait_for_selector("#cert-dialog[open]")
+            assert page.text_content("#cert-reason") == "Self-signed certificate."
+            page.click("#cert-continue")
+            page.wait_for_selector("#view-browse:not([hidden])")
+            assert "certificate exception" in page.text_content("#status-tls")
+        finally:
+            ctx.close()

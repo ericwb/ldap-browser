@@ -111,9 +111,32 @@ so use LDAPS/StartTLS, or NTLM, which signs the session.
 ### Certificates
 
 With **Verify the server certificate** turned on, the helper uses Python's
-default trust store plus any CA file you give it. Turning verification off
-still encrypts the connection, but it no longer proves which server you're
-talking to. Only do that on networks you trust.
+default trust store plus any CA file you give it.
+
+If the server's certificate fails verification (self-signed, issued by an
+unknown CA, expired, or for a different name), LDAP Browser shows the
+certificate, the way a browser does: who it was issued to and by, the names
+it's valid for, its validity dates, and its SHA-256 and SHA-1 fingerprints.
+You can then:
+
+- **Cancel**. Nothing is sent to the server.
+- **Save certificate…** as a `.pem` file. If it's your organization's CA (or a
+  self-signed server certificate), give that file under **CA certificate
+  file** and the server verifies normally from then on.
+- **Trust and continue**, after checking the fingerprint with the server's
+  administrator. Tick **Always trust this certificate for host:port** to keep
+  the exception; otherwise it lasts until the tab is closed.
+
+An exception trusts that one certificate, not the server: the helper connects,
+checks that the server presents exactly the certificate you accepted (by its
+SHA-256 fingerprint), and only then sends your credentials. If the certificate
+changes, LDAP Browser asks again and points out that it differs from the one
+you trusted before. The status bar and the **Server** tab show when a
+connection relies on an exception, and the connect form shows a saved
+exception for the server you've entered, with a **Forget** link.
+
+Turning verification off entirely still encrypts the connection, but accepts
+any certificate without asking. Only do that on networks you trust.
 
 ## Differences from the Firefox add-on
 
@@ -237,13 +260,17 @@ for s in 16 32 48 128; do rsvg-convert -w $s -h $s assets/icon.svg -o extension/
 
 The extension sends requests as `{"id": n, "op": "...", ...}` and gets back
 `{"id": n, "ok": true, "result": ...}` or `{"id": n, "ok": false, "error": "..."}`.
+Some errors add a `code` and more fields: a certificate that fails verification
+returns `"code": "untrusted_cert"` with `endpoint`, `reason` and `certificate`
+(`subject`, `issuer`, `altNames`, `notBefore`, `notAfter`, `serial`, `sha256`,
+`sha1`, `pem`, …), which the helper reads from the server without binding.
 Replies over ~768 KB are split into `{"id", "chunk", "of", "data"}` frames,
 because Chrome limits messages from a native host to 1 MB.
 
 | op           | params |
 |--------------|--------|
 | `hello`      | none |
-| `connect`    | `host, port, security (none/ldaps/starttls), verifyCert, caFile, auth (simple/ntlm/anonymous), user, password, timeout` |
+| `connect`    | `host, port, security (none/ldaps/starttls), verifyCert, caFile, trustCert (SHA-256 fingerprint of an accepted certificate), auth (simple/ntlm/anonymous), user, password, timeout`. The result's `certificate` describes the server's TLS certificate, with `trust`: `verified`, `exception` or `unverified`. |
 | `children`   | `dn, pageSize, cookie` |
 | `entry`      | `dn` |
 | `search`     | `base, filter, scope (base/one/sub), attributes[], limit` |

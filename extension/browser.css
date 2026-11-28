@@ -292,6 +292,32 @@ table.attrs { background: var(--panel); border: 1px solid var(--border); border-
 .schema-detail dt { color: var(--muted); }
 .schema-detail dd { margin: 0; word-break: break-word; }
 
+/* ------------------------------------------------------- certificates */
+.cert-note {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 12.5px; padding: 6px 10px; border-radius: 8px;
+  background: var(--warn-bg); border: 1px solid var(--warn-border);
+}
+.cert-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0 12px; }
+.cert-table th { text-align: left; font-weight: 400; color: var(--muted); padding: 5px 12px 5px 0; width: 150px; vertical-align: top; white-space: nowrap; }
+.cert-table td { padding: 5px 0; word-break: break-word; vertical-align: top; }
+.cert-table tr + tr th, .cert-table tr + tr td { border-top: 1px solid var(--border); }
+.cert-table .bad { color: var(--err-text); font-weight: 600; }
+.cert-table .fp { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; letter-spacing: .02em; }
+.cert-dialog {
+  width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto;
+  padding: 22px 24px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--panel); color: var(--text); box-shadow: var(--shadow);
+}
+.cert-dialog::backdrop { background: rgba(10, 14, 20, .55); }
+.cert-dialog h2 { margin: 0 0 6px; font-size: 18px; }
+.cert-dialog .cert-reason { margin: 0 0 10px; color: var(--err-text); font-weight: 600; }
+.cert-dialog label.check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+button.danger { background: var(--err-bg); border-color: var(--err-border); color: var(--err-text); font-weight: 600; }
+button.danger:hover:not(:disabled) { filter: brightness(.97); background: var(--err-bg); }
+.chip.exception { background: var(--warn-bg); border-color: var(--warn-border); }
+h3 .chip { text-transform: none; letter-spacing: 0; font-weight: 600; margin-left: 6px; vertical-align: 1px; }
+
 .toast {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
   background: var(--text); color: var(--bg); padding: 8px 16px; border-radius: 8px; box-shadow: var(--shadow);

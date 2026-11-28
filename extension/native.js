@@ -59,8 +59,17 @@ export class LdapHost {
     const waiter = this.pending.get(msg.id);
     if (!waiter) return;
     this.pending.delete(msg.id);
-    if (msg.ok) waiter.resolve(msg.result);
-    else waiter.reject(new Error(msg.error || "Unknown error"));
+    if (msg.ok) {
+      waiter.resolve(msg.result);
+    } else {
+      const err = new Error(msg.error || "Unknown error");
+      // Structured errors (e.g. code "untrusted_cert") carry extra fields.
+      if (msg.code) {
+        err.code = msg.code;
+        err.data = msg;
+      }
+      waiter.reject(err);
+    }
   }
 
   request(op, params = {}) {
