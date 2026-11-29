@@ -157,10 +157,10 @@ echo "Allowed extensions: Firefox $FIREFOX_ID; Chrome ${EXT_IDS[*]}"
 echo
 if [[ -d "$ROOT/platforms" ]]; then
   echo "Next: run scripts/build.sh, then load the extension:"
-  echo "  Chrome:  chrome://extensions → Developer mode → Load unpacked → $ROOT/build/chrome"
-  echo "  Firefox: about:debugging#/runtime/this-firefox → Load Temporary Add-on → $ROOT/build/firefox/manifest.json"
+  echo "  Chrome:  chrome://extensions -> Developer mode -> Load unpacked -> $ROOT/build/chrome"
+  echo "  Firefox: about:debugging#/runtime/this-firefox -> Load Temporary Add-on -> $ROOT/build/firefox/manifest.json"
 else
   echo "Next: install the LDAP Browser extension (Firefox: from addons.mozilla.org;"
   echo "  Chrome: unzip ldap-browser-chrome-<version>.zip from the same release, then"
-  echo "  chrome://extensions → Developer mode → Load unpacked)."
+  echo "  chrome://extensions -> Developer mode -> Load unpacked)."
 fi

@@ -40,7 +40,7 @@ DEST="${LDAP_BROWSER_HOME:-$DEFAULT_HOME}"
 if [ "${1:-}" = "--uninstall" ]; then
   if [ -x "$DEST/helper/install.sh" ]; then "$DEST/helper/install.sh" --uninstall; fi
   rm -rf "$DEST"
-  say "Removed the LDAP Browser helper from $DEST."
+  say "Removed the LDAP Browser helper from ${DEST}."
   exit 0
 fi
 
@@ -67,7 +67,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 # --- helper bundle ------------------------------------------------------------
-say "Downloading the LDAP Browser helper $VERSION…"
+say "Downloading the LDAP Browser helper ${VERSION}..."
 fetch "$BASE/$NAME.tar.gz" "$TMP/$NAME.tar.gz"
 fetch "$BASE/$NAME.tar.gz.sha256" "$TMP/$NAME.tar.gz.sha256"
 want="$(cut -d' ' -f1 < "$TMP/$NAME.tar.gz.sha256")"
@@ -102,7 +102,7 @@ if [ -z "$PYTHON" ]; then
     Linux-aarch64)  UV_TARGET=aarch64-unknown-linux-gnu; UV_SHA=71279f8d3c67241e807b9d8db872d1bf541579fb9f08b7d1eb1682196d1e57dc ;;
     *) die "No Python 3.11+ found, and no private Python is available for $(uname -s) $(uname -m). Install Python 3.11 or newer and run this again." ;;
   esac
-  say "No Python 3.11+ found; installing a private Python $PYTHON_VERSION into $DEST…"
+  say "No Python 3.11+ found; installing a private Python ${PYTHON_VERSION} into ${DEST}..."
   fetch "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$UV_TARGET.tar.gz" "$TMP/uv.tar.gz"
   [ "$(sha256 "$TMP/uv.tar.gz")" = "$UV_SHA" ] || die "Checksum mismatch for uv $UV_VERSION; not installing."
   tar -xzf "$TMP/uv.tar.gz" -C "$TMP"
@@ -117,4 +117,4 @@ fi
 # --- install & register -------------------------------------------------------------
 PYTHON="$PYTHON" LDAP_BROWSER_VIA_GET_HELPER=1 "$DEST/helper/install.sh"
 say ""
-say "The LDAP Browser helper $VERSION is installed. Go back to LDAP Browser: it notices by itself."
+say "The LDAP Browser helper ${VERSION} is installed. Go back to LDAP Browser: it notices by itself."

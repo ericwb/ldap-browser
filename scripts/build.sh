@@ -2,8 +2,8 @@
 # Assemble the loadable extensions from the shared code in extension/ and the
 # per-browser files in platforms/<browser>/:
 #
-#   build/chrome/    load with chrome://extensions → Developer mode → Load unpacked
-#   build/firefox/   load with about:debugging → This Firefox → Load Temporary Add-on
+#   build/chrome/    load with chrome://extensions -> Developer mode -> Load unpacked
+#   build/firefox/   load with about:debugging -> This Firefox -> Load Temporary Add-on
 #                    (pick build/firefox/manifest.json)
 #
 # Usage: scripts/build.sh [VERSION]
