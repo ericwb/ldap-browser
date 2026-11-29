@@ -34,14 +34,32 @@
       <h1>Connect to a directory</h1>
       <p class="muted">Active Directory, OpenLDAP, 389 Directory Server, FreeIPA or any LDAPv3 server.</p>
 
-      <div id="host-missing" class="banner error" hidden>
-        <strong>The LDAP helper isn't installed.</strong>
-        Browser extensions can't open LDAP connections themselves, so LDAP Browser uses a small local helper.
-        Run <code>./install.sh</code> from the project folder, then reload this page.
-        <div class="small muted" id="host-missing-detail"></div>
+      <div id="setup" class="setup" hidden>
+        <h2 id="setup-title">One more step: install the LDAP helper</h2>
+        <p id="setup-why">
+          Browsers don't let extensions connect to directory servers, so LDAP Browser uses a small helper program
+          on your computer. It installs into your own user folder, without admin rights.
+        </p>
+        <ol class="setup-steps">
+          <li id="setup-open"></li>
+          <li>Paste this command and press <span id="setup-enter">Return</span>:</li>
+        </ol>
+        <div class="setup-cmd">
+          <code id="setup-cmd"></code>
+          <button type="button" id="btn-copy-cmd" class="primary">Copy</button>
+        </div>
+        <p class="setup-wait"><span class="spinner" aria-hidden="true"></span>
+          <span id="setup-status">Waiting for the helper… this page updates by itself.</span></p>
+        <details class="small muted" id="setup-more">
+          <summary>Details</summary>
+          <p id="setup-detail"></p>
+          <p>The command downloads the helper from
+            <a href="https://github.com/ericwb/ldap-browser/releases" target="_blank" rel="noopener">LDAP Browser's releases on GitHub</a>,
+            checks it, and registers it with your browsers. If no Python 3.11 or newer is installed, it also installs a
+            private copy of Python for the helper. To install by hand instead, see the
+            <a href="https://github.com/ericwb/ldap-browser#install" target="_blank" rel="noopener">install instructions</a>.</p>
+        </details>
       </div>
-
-      <div id="version-warning" class="banner warn" hidden></div>
 
       <form id="connect-form" autocomplete="off">
         <div class="grid">

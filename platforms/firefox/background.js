@@ -25,3 +25,9 @@ browser.omnibox.setDefaultSuggestion({
 browser.omnibox.onInputEntered.addListener((text, disposition) => {
   openBrowser(text.trim() || null, disposition);
 });
+
+// First install: open LDAP Browser, which walks the user through installing
+// the helper if it isn't there yet.
+browser.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason === "install") openBrowser(null, "newForegroundTab");
+});

@@ -27,6 +27,9 @@ pw = pytest.importorskip("playwright.sync_api")
 ROOT = Path(__file__).resolve().parent.parent
 EXT = ROOT / "extension"
 HOST = ROOT / "host" / "ldap_browser_host.py"
+# UI_VIEWPORT=1280x800 makes screenshots at the size addons.mozilla.org recommends.
+_w, _h = os.environ.get("UI_VIEWPORT", "1360x860").split("x")
+VIEWPORT = {"width": int(_w), "height": int(_h)}
 
 SHIM = """
 (() => {
@@ -38,6 +41,7 @@ SHIM = """
       lastError: undefined,
       getURL: (p) => new URL(p, location.href).href,
       getManifest: () => ({ version: window.__addonVersion || "0.0.0" }),
+      getPlatformInfo: async () => ({ os: window.__os || "mac", arch: "x86-64" }),
       connectNative() {
         const onMsg = [], onDisc = [];
         return {
@@ -142,7 +146,7 @@ def page(slapd, request):
         engine = request.param
         browser = getattr(p, engine).launch()
         ctx = browser.new_context(
-            viewport={"width": 1360, "height": 860}, color_scheme=os.environ.get("UI_SCHEME", "light")
+            viewport=VIEWPORT, color_scheme=os.environ.get("UI_SCHEME", "light")
         )
         ctx.add_init_script(f"window.__engine = {engine!r};" + SHIM)
         pg = ctx.new_page()
@@ -293,23 +297,26 @@ def test_version_mismatch_warning(page):
     """A released extension paired with a helper from another release warns."""
     page.context.add_init_script("window.__addonVersion = '9.9.9'; window.__helperVersion = '1.0.0'")
     page.reload()
-    page.wait_for_selector("#version-warning:not([hidden])")
-    text = page.text_content("#version-warning")
-    assert "extension is version 9.9.9" in text and "helper is version 1.0.0" in text, text
-    assert "ldap-browser-helper-9.9.9" in text
+    page.wait_for_selector("#setup:not([hidden])")
+    assert page.text_content("#setup-title") == "Update the LDAP helper"
+    assert page.text_content("#setup-detail") == "LDAP Browser is version 9.9.9, but the helper is version 1.0.0."
+    # The command installs the helper from the extension's own release.
+    assert page.text_content("#setup-cmd") == (
+        "curl -fsSL https://github.com/ericwb/ldap-browser/releases/download/v9.9.9/get-helper.sh | sh"
+    )
 
 
 def test_matching_release_versions_have_no_warning(page):
     page.context.add_init_script("window.__addonVersion = '1.0.0'; window.__helperVersion = '1.0.0'")
     page.reload()
     page.wait_for_timeout(500)
-    assert page.locator("#version-warning").is_hidden()
+    assert page.locator("#setup").is_hidden()
 
 
 def test_dev_build_has_no_version_warning(page):
     page.wait_for_function("window.__ext !== undefined")
     page.wait_for_timeout(500)
-    assert page.locator("#version-warning").is_hidden()
+    assert page.locator("#setup").is_hidden()
 
 
 @pytest.mark.parametrize(
@@ -325,8 +332,54 @@ def test_helper_missing_banner(page, error, detail):
     """A missing or wrongly registered helper shows the install banner."""
     page.context.add_init_script(f"window.__nativeError = {json.dumps(error)}")
     page.reload()
-    page.wait_for_selector("#host-missing:not([hidden])")
-    assert detail in page.text_content("#host-missing-detail")
+    page.wait_for_selector("#setup:not([hidden])")
+    assert page.text_content("#setup-title") == "One more step: install the LDAP helper"
+    assert detail in page.text_content("#setup-detail")
+    assert page.errors == []
+
+
+def test_setup_shows_the_command_for_the_os(page):
+    page.context.add_init_script("window.__nativeError = 'Specified native messaging host not found.'")
+    page.reload()
+    page.wait_for_selector("#setup:not([hidden])")
+    assert "Terminal" in page.text_content("#setup-open")
+    assert page.text_content("#setup-cmd") == (
+        "curl -fsSL https://github.com/ericwb/ldap-browser/releases/latest/download/get-helper.sh | sh"
+    )
+    shot(page, "setup-mac")
+
+    page.context.add_init_script("window.__os = 'win'")
+    page.reload()
+    page.wait_for_selector("#setup:not([hidden])")
+    assert "PowerShell" in page.text_content("#setup-open")
+    assert page.text_content("#setup-cmd") == (
+        "irm https://github.com/ericwb/ldap-browser/releases/latest/download/get-helper.ps1 | iex"
+    )
+    assert page.errors == []
+
+
+def test_setup_copy_button(page):
+    if page.engine == "chromium":
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.context.add_init_script("window.__nativeError = 'Specified native messaging host not found.'")
+    page.reload()
+    page.wait_for_selector("#setup:not([hidden])")
+    page.click("#btn-copy-cmd")
+    page.wait_for_function("document.querySelector('#btn-copy-cmd').textContent === 'Copied'")
+    if page.engine == "chromium":
+        assert page.evaluate("navigator.clipboard.readText()") == page.text_content("#setup-cmd")
+    assert page.errors == []
+
+
+def test_setup_goes_away_once_the_helper_is_installed(page):
+    """The page keeps checking, so installing the helper is all the user does."""
+    page.context.add_init_script("window.__nativeError = 'Specified native messaging host not found.'")
+    page.reload()
+    page.wait_for_selector("#setup:not([hidden])")
+    page.evaluate("window.__nativeError = undefined")  # the user ran the command
+    page.wait_for_selector("#setup", state="hidden", timeout=6000)
+    page.wait_for_selector("#toast:not([hidden])")
+    assert "ready" in page.text_content("#toast")
     assert page.errors == []
 
 

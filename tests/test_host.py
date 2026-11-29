@@ -479,6 +479,10 @@ def test_package_stamps_tag_version(tmp_path, arg, want):
         assert manifest["version"] == want
         assert manifest["browser_specific_settings"]["gecko"]["id"] == "ldap-browser@ericwb.github.io"
         assert "key" not in manifest and "api.js" in z.namelist()
+    # The one-command installers fetch this same version.
+    assert f'VERSION="{want}"' in (tmp_path / "get-helper.sh").read_text()
+    assert f'$Version = "{want}"' in (tmp_path / "get-helper.ps1").read_text()
+    assert "@VERSION@" in (root / "scripts" / "get-helper.sh").read_text()  # source stays unstamped
     helper = (tmp_path / "stage" / f"ldap-browser-helper-{want}" / "host" / "ldap_browser_host.py").read_text()
     assert f'__version__ = "{want}"' in helper
     # the source tree is untouched
