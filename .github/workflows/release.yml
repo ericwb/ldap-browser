@@ -24,6 +24,11 @@ jobs:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # Secrets can't be tested in a step's `if`, so expose whether they exist.
       HAS_AMO_CREDENTIALS: ${{ secrets.AMO_JWT_ISSUER != '' && secrets.AMO_JWT_SECRET != '' }}
+      # Repository variable: "listed" submits each version to the public
+      # addons.mozilla.org listing (after its review, Firefox users get it from
+      # there and it auto-updates); "unlisted" (default) signs it for
+      # self-distribution and attaches -signed.xpi to the release.
+      AMO_CHANNEL: ${{ vars.AMO_CHANNEL || 'unlisted' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -70,18 +75,20 @@ jobs:
       - name: Lint packaged Firefox add-on
         run: npx --yes web-ext@10.8.0 lint --source-dir dist/stage/build/firefox --warnings-as-errors
 
-      - name: Smoke test helper bundle
+      - name: Smoke test the one-command helper install
         run: |
-          mkdir -p "$RUNNER_TEMP/bundle"
-          tar -C "$RUNNER_TEMP/bundle" -xzf dist/ldap-browser-helper-*.tar.gz
-          "$RUNNER_TEMP"/bundle/ldap-browser-helper-*/install.sh
-          "$RUNNER_TEMP"/bundle/ldap-browser-helper-*/install.sh --uninstall
+          # Exactly what users run, but fetching this build from a local server.
+          (cd dist && python -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &)
+          for i in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8765/ && break; sleep 1; done
+          curl -fsSL http://127.0.0.1:8765/get-helper.sh | LDAP_BROWSER_DOWNLOAD=http://127.0.0.1:8765 sh
+          python tests/hello_via_manifest.py "$HOME/.mozilla/native-messaging-hosts/ldap_browser_host.json"
+          curl -fsSL http://127.0.0.1:8765/get-helper.sh | sh -s -- --uninstall
 
-      # Optional: sign the Firefox add-on on addons.mozilla.org (unlisted) so
-      # it can be installed permanently in release Firefox. Enabled when the
-      # AMO API credentials are stored as repository secrets.
+      # Optional: sign the Firefox add-on on addons.mozilla.org so it can be
+      # installed permanently in release Firefox. Enabled when the AMO API
+      # credentials are stored as repository secrets.
       - name: Sign Firefox add-on (unlisted, AMO)
-        if: env.TAG != '' && env.HAS_AMO_CREDENTIALS == 'true'
+        if: env.TAG != '' && env.HAS_AMO_CREDENTIALS == 'true' && env.AMO_CHANNEL != 'listed'
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
@@ -92,6 +99,19 @@ jobs:
           cp dist/signed/*.xpi "dist/ldap-browser-firefox-$VER-signed.xpi"
           (cd dist && shasum -a 256 "ldap-browser-firefox-$VER-signed.xpi" > "ldap-browser-firefox-$VER-signed.xpi.sha256")
 
+      - name: Submit Firefox add-on to addons.mozilla.org (listed)
+        if: env.TAG != '' && env.HAS_AMO_CREDENTIALS == 'true' && env.AMO_CHANNEL == 'listed'
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          # Listed versions are reviewed by Mozilla, which can take days, so
+          # submit without waiting; AMO publishes the version once approved.
+          npx --yes web-ext@10.8.0 sign --channel listed --approval-timeout 0 \
+            --source-dir dist/stage/build/firefox --artifacts-dir dist/signed \
+            --amo-metadata docs/amo/metadata.json
+          echo "::notice::Submitted LDAP Browser $VER to addons.mozilla.org for review."
+
       - name: Attest build provenance
         if: env.TAG != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -101,15 +121,49 @@ jobs:
             dist/ldap-browser-firefox-*.xpi
             dist/ldap-browser-helper-*.tar.gz
             dist/ldap-browser-helper-*.zip
+            dist/get-helper.*
 
       - name: Upload to release
         if: env.TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" dist/ldap-browser-* --clobber
+        run: gh release upload "$TAG" dist/ldap-browser-* dist/get-helper.* --clobber
+
+      - name: Add install instructions to the release notes
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '<!-- install -->' "$RUNNER_TEMP/notes.md"; then
+            {
+              echo '<!-- install -->'
+              echo '## Install'
+              echo
+              echo '1. **Firefox:** install LDAP Browser from [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/ldap-browser@ericwb.github.io/), or open `ldap-browser-firefox-'"$VER"'-signed.xpi` in Firefox.'
+              echo '   **Chrome / Edge:** unzip `ldap-browser-chrome-'"$VER"'.zip`, then `chrome://extensions` → Developer mode → **Load unpacked**.'
+              echo '2. LDAP Browser opens and shows the one command that installs its helper. Or run it now:'
+              echo
+              echo '   macOS / Linux (Terminal):'
+              echo '   ```sh'
+              echo "   curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/get-helper.sh | sh"
+              echo '   ```'
+              echo '   Windows (PowerShell):'
+              echo '   ```powershell'
+              echo "   irm https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/get-helper.ps1 | iex"
+              echo '   ```'
+              echo
+              echo 'The other files are for manual installs and checks: `ldap-browser-helper-*` (the helper bundles the command installs), `*-webstore.zip` (Chrome Web Store upload), `*.sha256` (checksums).'
+              echo
+              cat "$RUNNER_TEMP/notes.md"
+            } > "$RUNNER_TEMP/new-notes.md"
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/new-notes.md"
+          fi
 
       - name: Keep as workflow artifact
         uses: actions/upload-artifact@v7
         with:
           name: ldap-browser-${{ env.VER || github.sha }}
-          path: dist/ldap-browser-*
+          path: |
+            dist/ldap-browser-*
+            dist/get-helper.*
