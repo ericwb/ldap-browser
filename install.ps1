@@ -5,7 +5,9 @@
 #                                                                             Chrome extension ID (e.g.
 #                                                                             the Chrome Web Store build)
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
-param([switch]$Uninstall, [string[]]$ExtensionId = @())
+#   ... -Python <path to python.exe>    use this Python (3.11+) instead of searching
+#   ... -Quiet                          skip the "Next:" hints (used by get-helper.ps1)
+param([switch]$Uninstall, [string[]]$ExtensionId = @(), [string]$Python = "", [switch]$Quiet)
 $ErrorActionPreference = "Stop"
 
 $Name = "ldap_browser_host"
@@ -54,6 +56,7 @@ if (Get-Command python -ErrorAction SilentlyContinue) { $Candidates += ,@("pytho
 
 $PyExe = $null
 $PyArgs = @()
+if ($Python) { $Candidates = @(,@($Python)) }
 foreach ($c in $Candidates) {
   $exe = $c[0]
   $extra = @($c | Select-Object -Skip 1)
@@ -61,6 +64,7 @@ foreach ($c in $Candidates) {
   if ($LASTEXITCODE -eq 0) { $PyExe = $exe; $PyArgs = $extra; break }
 }
 if (-not $PyExe) {
+  if ($Python) { Write-Error "$Python is not Python 3.$MinMinor or newer." ; exit 1 }
   Write-Error "Python 3.$MinMinor or newer is required; older releases are end-of-life. Install a current Python from python.org."
   exit 1
 }
@@ -113,12 +117,13 @@ Set-ItemProperty -Path $FirefoxKey -Name "(Default)" -Value $FirefoxManifest
 Write-Host "Registered $Manifest for Chrome, Chromium, Edge, Brave and Vivaldi"
 Write-Host "Registered $FirefoxManifest for Firefox"
 Write-Host "Allowed extensions: Firefox $FirefoxId; Chrome $($ExtIds -join ', ')"
+if ($Quiet) { exit 0 }
 if (Test-Path (Join-Path $Root "platforms")) {
   Write-Host "Next: run scripts\build.sh (e.g. in Git Bash), then load the extension:"
   Write-Host "  Chrome:  chrome://extensions -> Developer mode -> Load unpacked -> $Root\build\chrome"
   Write-Host "  Firefox: about:debugging#/runtime/this-firefox -> Load Temporary Add-on -> $Root\build\firefox\manifest.json"
 } else {
-  Write-Host "Next: install the extension from the same release:"
-  Write-Host "  Chrome:  unzip ldap-browser-chrome-<version>.zip, then chrome://extensions -> Developer mode -> Load unpacked"
-  Write-Host "  Firefox: open ldap-browser-firefox-<version>-signed.xpi (or the .xpi) in Firefox"
+  Write-Host "Next: install the LDAP Browser extension (Firefox: from addons.mozilla.org;"
+  Write-Host "  Chrome: unzip ldap-browser-chrome-<version>.zip from the same release, then"
+  Write-Host "  chrome://extensions -> Developer mode -> Load unpacked)."
 }

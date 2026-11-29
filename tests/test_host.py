@@ -479,6 +479,10 @@ def test_package_stamps_tag_version(tmp_path, arg, want):
         assert manifest["version"] == want
         assert manifest["browser_specific_settings"]["gecko"]["id"] == "ldap-browser@ericwb.github.io"
         assert "key" not in manifest and "api.js" in z.namelist()
+    # The one-command installers fetch this same version.
+    assert f'VERSION="{want}"' in (tmp_path / "get-helper.sh").read_text()
+    assert f'$Version = "{want}"' in (tmp_path / "get-helper.ps1").read_text()
+    assert "@VERSION@" in (root / "scripts" / "get-helper.sh").read_text()  # source stays unstamped
     helper = (tmp_path / "stage" / f"ldap-browser-helper-{want}" / "host" / "ldap_browser_host.py").read_text()
     assert f'__version__ = "{want}"' in helper
     # the source tree is untouched
@@ -493,3 +497,14 @@ def test_package_rejects_prerelease_tags(tmp_path):
     env = dict(os.environ, DIST=str(tmp_path))
     proc = subprocess.run(["bash", str(root / "scripts" / "package.sh"), "v1.2.3-rc1"], capture_output=True, env=env)
     assert proc.returncode != 0 and b"not a valid extension version" in proc.stderr
+
+
+@pytest.mark.parametrize("script", ["install.sh", "install.ps1", "scripts/get-helper.sh", "scripts/get-helper.ps1",
+                                    "scripts/build.sh", "scripts/package.sh"])
+def test_scripts_are_ascii(script):
+    """macOS /bin/sh (bash 3.2) misreads non-ASCII text after a variable name in
+    a UTF-8 locale ("$VERSION…" -> unbound variable), and Windows PowerShell 5.1
+    reads BOM-less scripts as ANSI. Keep the installers plain ASCII."""
+    data = (HOST_SCRIPT.parent.parent / script).read_bytes()
+    bad = [(n, line) for n, line in enumerate(data.splitlines(), 1) if any(b > 127 for b in line)]
+    assert not bad, bad[:3]

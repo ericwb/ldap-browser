@@ -9,6 +9,8 @@
 #                                           also sign it on addons.mozilla.org)
 #   ldap-browser-helper-<ver>.tar.gz        native helper + installers (macOS/Linux), for both
 #   ldap-browser-helper-<ver>.zip           the same, for Windows
+#   get-helper.sh / get-helper.ps1          one-command helper install (downloads the
+#                                           helper bundle of this same version)
 #   *.sha256                                checksums
 #
 # Usage: scripts/package.sh [VERSION]
@@ -45,7 +47,7 @@ DIST="${DIST:-$ROOT/dist}"
 STAGE="$DIST/stage"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
-rm -f "$DIST"/ldap-browser-*
+rm -f "$DIST"/ldap-browser-* "$DIST"/get-helper.*
 
 # Fixed timestamps and file order make the archives reproducible.
 reproducible() { find "$@" -exec touch -t 198001010000 {} +; }
@@ -101,9 +103,16 @@ reproducible "$B"
 tar -C "$STAGE" -czf "$DIST/$NAME.tar.gz" "$NAME"
 (cd "$STAGE" && find "$NAME" -type f | LC_ALL=C sort | zip -X -q "$DIST/$NAME.zip" -@)
 
+# --- one-command installers --------------------------------------------------------
+for f in get-helper.sh get-helper.ps1; do
+  sed "s/@VERSION@/$VERSION/" "scripts/$f" > "$DIST/$f"
+  grep -q "\"$VERSION\"" "$DIST/$f" || { echo "error: version not stamped into $f" >&2; exit 1; }
+done
+chmod 755 "$DIST/get-helper.sh"
+
 # --- checksums -----------------------------------------------------------------
 cd "$DIST"
-for f in "$CHROME".zip "$CHROME"-webstore.zip "$FIREFOX".xpi "$NAME".tar.gz "$NAME".zip; do
+for f in "$CHROME".zip "$CHROME"-webstore.zip "$FIREFOX".xpi "$NAME".tar.gz "$NAME".zip get-helper.sh get-helper.ps1; do
   shasum -a 256 "$f" > "$f.sha256"
 done
-ls -l "$DIST"/ldap-browser-*
+ls -l "$DIST"/ldap-browser-* "$DIST"/get-helper.*

@@ -152,13 +152,15 @@ print("Helper OK: ldap3 %s on Python %s" % (reply["result"]["ldap3"], reply["res
 PY
 
 echo "Allowed extensions: Firefox $FIREFOX_ID; Chrome ${EXT_IDS[*]}"
+# get-helper.sh prints its own closing message.
+[[ -z "${LDAP_BROWSER_VIA_GET_HELPER:-}" ]] || exit 0
 echo
 if [[ -d "$ROOT/platforms" ]]; then
   echo "Next: run scripts/build.sh, then load the extension:"
-  echo "  Chrome:  chrome://extensions → Developer mode → Load unpacked → $ROOT/build/chrome"
-  echo "  Firefox: about:debugging#/runtime/this-firefox → Load Temporary Add-on → $ROOT/build/firefox/manifest.json"
+  echo "  Chrome:  chrome://extensions -> Developer mode -> Load unpacked -> $ROOT/build/chrome"
+  echo "  Firefox: about:debugging#/runtime/this-firefox -> Load Temporary Add-on -> $ROOT/build/firefox/manifest.json"
 else
-  echo "Next: install the extension from the same release:"
-  echo "  Chrome:  unzip ldap-browser-chrome-<version>.zip, then chrome://extensions → Developer mode → Load unpacked"
-  echo "  Firefox: open ldap-browser-firefox-<version>-signed.xpi (or the .xpi) in Firefox"
+  echo "Next: install the LDAP Browser extension (Firefox: from addons.mozilla.org;"
+  echo "  Chrome: unzip ldap-browser-chrome-<version>.zip from the same release, then"
+  echo "  chrome://extensions -> Developer mode -> Load unpacked)."
 fi

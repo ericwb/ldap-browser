@@ -47,59 +47,59 @@ IDs, and the browser refuses to start it for any other extension.
 
 ## Install
 
-You need the **extension** for your browser and the **helper**, which needs
-Python 3.11 or newer (3.10 and older are
-[end-of-life](https://devguide.python.org/versions/), and the installer won't
-use them). On macOS, the `python3` that comes with the system is too old:
-install a current one with `brew install python` or from python.org.
+1. **Add the extension.**
+   - **Firefox:** install LDAP Browser from
+     [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/ldap-browser@ericwb.github.io/).
+     (Until the listing is live, open `ldap-browser-firefox-<ver>-signed.xpi`
+     from the [latest release](https://github.com/ericwb/ldap-browser/releases/latest)
+     in Firefox.)
+   - **Chrome** (or Edge, Brave, …): unzip `ldap-browser-chrome-<ver>.zip` from
+     the [latest release](https://github.com/ericwb/ldap-browser/releases/latest)
+     somewhere permanent, open `chrome://extensions`, turn on **Developer mode**,
+     click **Load unpacked**, and select the unzipped folder.
 
-### From a release
-
-Download from the [latest release](https://github.com/ericwb/ldap-browser/releases/latest):
-
-| Your system | Download |
-|---|---|
-| Firefox | `ldap-browser-firefox-<ver>-signed.xpi` (or `ldap-browser-firefox-<ver>.xpi`, see below) |
-| Chrome, Edge, Brave, … | `ldap-browser-chrome-<ver>.zip` |
-| Helper on macOS / Linux | `ldap-browser-helper-<ver>.tar.gz` |
-| Helper on Windows | `ldap-browser-helper-<ver>.zip` |
-
-You don't need `ldap-browser-chrome-<ver>-webstore.zip` (it's for uploading
-to the Chrome Web Store) or the `.sha256` files (checksums).
-
-1. **Install the helper.** Unpack it somewhere permanent, because the browser
-   runs it from there, and run the installer in that folder. It creates a
-   private Python environment, installs ldap3 into it, and registers the helper
-   with Firefox, Chrome and any other Chromium-based browser it finds. No admin
-   rights are needed.
+2. **Install the helper with one command.** LDAP Browser opens after you add
+   it and shows this command for your system, with a **Copy** button. Paste it
+   into Terminal (macOS/Linux) or PowerShell (Windows); the page notices by
+   itself when the helper is ready.
 
    ```sh
-   # macOS / Linux
-   mkdir -p ~/Applications/ldap-browser && cd ~/Applications/ldap-browser
-   tar -xzf ~/Downloads/ldap-browser-helper-<ver>.tar.gz
-   ./ldap-browser-helper-<ver>/install.sh
+   curl -fsSL https://github.com/ericwb/ldap-browser/releases/latest/download/get-helper.sh | sh
    ```
    ```powershell
-   # Windows: unzip ldap-browser-helper-<ver>.zip, then in that folder:
-   powershell -ExecutionPolicy Bypass -File install.ps1
+   irm https://github.com/ericwb/ldap-browser/releases/latest/download/get-helper.ps1 | iex
    ```
 
-2. **Install the extension.**
-   - **Firefox:** open the `-signed.xpi` file in Firefox (drag it onto a
-     window, or File → Open File) and confirm. Release Firefox only installs
-     signed add-ons permanently; the unsigned `.xpi` can be loaded temporarily
-     from `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…**,
-     or permanently in Firefox Developer Edition/Nightly with
-     `xpinstall.signatures.required=false`.
-   - **Chrome** (or Edge, Brave, …): unzip `ldap-browser-chrome-<ver>.zip`
-     somewhere permanent, open `chrome://extensions`, turn on **Developer
-     mode**, click **Load unpacked**, and select the unzipped
-     `ldap-browser-chrome-<ver>` folder.
+   The command downloads the helper from the release that matches your
+   extension, checks its SHA-256, installs it into your user folder
+   (`~/Library/Application Support/LDAP Browser`, `~/.local/share/ldap-browser`
+   or `%LOCALAPPDATA%\LDAP Browser`) and registers it with Firefox, Chrome
+   and other Chromium-based browsers. No admin rights are needed. It uses
+   your Python 3.11 or newer if you have one (and your pip settings, such as
+   a company package mirror); otherwise it installs a private Python for the
+   helper with a pinned, checksum-verified [uv](https://github.com/astral-sh/uv),
+   without touching the rest of the system.
 
-Use the extension and helper from the same release. If they don't match, the
-connect page tells you which helper to install.
+   When you update the extension, LDAP Browser shows the same command again
+   if the helper needs updating too.
 
-To uninstall the helper, run `install.sh --uninstall` (or `install.ps1 -Uninstall`).
+To uninstall the helper:
+
+```sh
+curl -fsSL https://github.com/ericwb/ldap-browser/releases/latest/download/get-helper.sh | sh -s -- --uninstall
+```
+```powershell
+$env:LDAP_BROWSER_UNINSTALL = "1"; irm https://github.com/ericwb/ldap-browser/releases/latest/download/get-helper.ps1 | iex
+```
+
+### By hand
+
+Each release also has the helper bundles the command installs:
+`ldap-browser-helper-<ver>.tar.gz` (macOS/Linux) and `.zip` (Windows). Unpack
+one somewhere permanent and run its `install.sh` (or
+`powershell -ExecutionPolicy Bypass -File install.ps1`). This needs Python 3.11
+or newer. You don't need the `-webstore.zip` (for the Chrome Web Store) or the
+`.sha256` files (checksums).
 
 ### From source
 
@@ -254,13 +254,20 @@ or is handled in place:
     on Ubuntu (including StartTLS) and macOS, and are skipped on Windows.
   - The Playwright UI tests in Chromium and Firefox and the real-Chromium
     end-to-end tests, with screenshots kept as an artifact.
-  - The installers on all three OSes (on Windows, under Windows PowerShell 5.1).
+  - The installers on all three OSes (on Windows, under Windows PowerShell 5.1),
+    and the one-command installers (`curl | sh`, `irm | iex`) against a
+    release built from the commit, with both an existing and a private Python.
 - **Releases** (`.github/workflows/release.yml`): publish a GitHub release with
   a tag such as `v1.2.0`. The workflow stamps that version into both
   extensions and the helper, runs the tests, builds everything with
   `scripts/package.sh`, writes SHA-256 files, attests build provenance, and
   uploads it all to the release. Run it by hand with a tag to rebuild that
   release, or with no tag for a dry run.
+- **addons.mozilla.org:** with the repository variable `AMO_CHANNEL=listed`,
+  each release is submitted to the public listing (see
+  [`docs/amo/README.md`](docs/amo/README.md) for the one-time setup, the
+  listing text and the screenshots). Without it, the add-on is signed as
+  unlisted, as below.
 - **Signed Firefox add-on (optional):** add the repository secrets
   `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` (an API key from
   [addons.mozilla.org](https://addons.mozilla.org/developers/addon/api/key/)).
@@ -279,6 +286,7 @@ A release contains:
 | `ldap-browser-chrome-<ver>.zip` | the Chrome extension in an `ldap-browser-chrome-<ver>/` folder: unzip, then **Load unpacked**. Keeps the manifest `key`, so its ID matches the helper installer. |
 | `ldap-browser-chrome-<ver>-webstore.zip` | the same without `key`, ready to upload to the Chrome Web Store dashboard |
 | `ldap-browser-helper-<ver>.tar.gz` / `.zip` | the helper and its installers, for both browsers |
+| `get-helper.sh` / `get-helper.ps1` | the one-command helper install for this release (what the extension shows) |
 
 Chrome only installs `.crx` packages from the Chrome Web Store (or through
 enterprise policy), so releases don't include one. If you publish to the store,
@@ -315,10 +323,13 @@ platforms/
   chrome/               manifest.json (service worker, key) + background.js
   firefox/              manifest.json (gecko ID, ext+ldap handlers) + background.js
 assets/icon.svg         icon source
+docs/amo/               addons.mozilla.org listing text, metadata and screenshots
+PRIVACY.md              privacy policy
 host/
   ldap_browser_host.py  the native helper (ldap3)
   requirements.txt
-install.sh / install.ps1
+install.sh / install.ps1  register the helper (run from a source checkout or a bundle)
+scripts/get-helper.sh / .ps1  one-command install: fetch a release's helper bundle, then install it
 scripts/build.sh        assemble build/chrome and build/firefox
 scripts/package.sh      release artifacts
 .github/workflows/      CI, release, dependency review

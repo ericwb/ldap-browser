@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { splitDn, normDn, isDnUnder, parseTarget, toLdif, toCsv } from "../extension/ldap-util.js";
+import { splitDn, normDn, isDnUnder, parseTarget, toLdif, toCsv, helperCommand } from "../extension/ldap-util.js";
 
 test("splitDn handles escapes, quotes and spaces", () => {
   assert.deepEqual(splitDn("CN=Smith\\, John,OU=Staff , DC=corp,DC=example"), [
@@ -57,4 +57,19 @@ test("toCsv quotes and neutralises formulas", () => {
     attributes: [{ name: "cn", values: [{ v: "=HYPERLINK(1)" }] }, { name: "groupType", values: [{ v: "-2147483646" }] }, { name: "info", values: [{ v: 'say "hi", ok' }] }],
   }], ["cn", "groupType", "info", "missing"]);
   assert.equal(csv, 'dn,cn,groupType,info,missing\r\n"cn=a,dc=x",\'=HYPERLINK(1),-2147483646,"say ""hi"", ok",\r\n');
+});
+
+test("helperCommand picks the installer for the OS and the matching release", () => {
+  assert.equal(
+    helperCommand("mac", "1.2.3"),
+    "curl -fsSL https://github.com/ericwb/ldap-browser/releases/download/v1.2.3/get-helper.sh | sh",
+  );
+  assert.equal(
+    helperCommand("linux", "0.0.0"),
+    "curl -fsSL https://github.com/ericwb/ldap-browser/releases/latest/download/get-helper.sh | sh",
+  );
+  assert.equal(
+    helperCommand("win", "1.2.3"),
+    "irm https://github.com/ericwb/ldap-browser/releases/download/v1.2.3/get-helper.ps1 | iex",
+  );
 });

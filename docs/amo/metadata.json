@@ -1,0 +1,17 @@
+{
+  "categories": {
+    "firefox": ["web-development"]
+  },
+  "summary": {
+    "en-US": "Browse and search Active Directory and LDAP directories in a tab: tree view, every attribute decoded, LDAP filter search with CSV/LDIF export. Read-only."
+  },
+  "homepage": {
+    "en-US": "https://github.com/ericwb/ldap-browser"
+  },
+  "support_url": {
+    "en-US": "https://github.com/ericwb/ldap-browser/issues"
+  },
+  "version": {
+    "license": "Apache-2.0"
+  }
+}
